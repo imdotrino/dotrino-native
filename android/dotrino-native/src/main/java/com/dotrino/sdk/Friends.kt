@@ -98,6 +98,8 @@ class Friends(
     /** Contactos fijos (el messenger fija la cuenta de Dotrino): no se bloquean y sin tarjeta no tienen aparatos. */
     private val pinned: List<String> = emptyList(),
     private val now: () -> Long = System::currentTimeMillis,
+    /** El acta de la cuenta, la más reciente que tenga la app: dice cuáles son MIS otros aparatos. */
+    private val ownActa: suspend () -> JsonObject? = { profile.acta },
 ) {
     companion object {
         const val REQUEST = "CONTACT_REQUEST"
@@ -125,7 +127,10 @@ class Friends(
     data class Request(val pubkey: String, val dir: String, val nickname: String, val token: String?, val encryptionPubkey: String?, val ts: Long, val vouched: Boolean = false)
 
     /** [pubkey]: la llave por la que se le guarda (su cuenta); [device]: el aparato que escribió. */
-    data class Who(val pubkey: String, val contact: JsonObject?, val encPub: String, val device: String)
+    data class Who(val pubkey: String, val contact: JsonObject?, val encPub: String, val device: String, val own: OwnDevice? = null)
+
+    /** Otro aparato de MI cuenta (un miembro del acta): se le escribe sin ser amigo de nadie. */
+    data class OwnDevice(val pub: String, val label: String?, val encPub: String)
 
     /** Lo que llegó: [handled] si era del protocolo de amigos; si no, la app sigue con [who]. */
     data class Received(val who: Who, val handled: Boolean)
@@ -380,17 +385,50 @@ class Friends(
      * QUIÉN MANDÓ ESTO: vale solo si la llave que lo selló es de la identidad que dice — una que
      * conozco de ese amigo, o la que esa identidad anunció firmada.
      */
+    // ---------- mis otros aparatos (los del acta) ----------
+
+    /**
+     * Los miembros del acta con llave de cifrado, menos este, los servicios (`cn`) y la MAESTRA de una
+     * bóveda (la nombra su llave de comunicación, `cn: "vault"`, en el campo `vault`): esa solo sella.
+     * Igual que `ownDevices` de `@dotrino/profile/friends` ≥ 0.22.2.
+     */
+    suspend fun ownDevices(): List<OwnDevice> {
+        val members = (ownActa()?.get("members") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val masters = members.filter { str(it, "cn") == "vault" }.mapNotNull { str(it, "vault") }
+        return members.mapNotNull { m ->
+            val pub = str(m, "pub") ?: return@mapNotNull null
+            val enc = str(m, "encPub")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            if (str(m, "cn") != null) return@mapNotNull null
+            if (sameKey(pub, profile.publickey) || masters.any { sameKey(it, pub) }) return@mapNotNull null
+            OwnDevice(pub, str(m, "label")?.takeIf { it.isNotEmpty() }, enc)
+        }
+    }
+
+    suspend fun ownDevice(pub: String?): OwnDevice? = pub?.let { p -> ownDevices().firstOrNull { sameKey(it.pub, p) } }
+
+    /** A otro aparato mío, sellado a SU llave del acta. Si no es mío, `not-own-device`. */
+    suspend fun sendOwn(pub: String, payload: JsonObject, quiet: Boolean = false) {
+        val d = ownDevice(pub) ?: throw FriendsError("not one of this account's devices", "not-own-device")
+        transport.sendSealed(d.pub, payload, listOf(d.encPub), quiet)
+    }
+
     private suspend fun authenticate(m: SealedSession.Message): Who? {
         // Por token tras un reinicio la pubkey puede no venir (aún no saludamos ese token nuevo).
         // La llave que SELLÓ dice qué amigo es, como en la PWA; y si no es de nadie conocido, se le
         // pregunta al token de quién es.
         val claimed = m.fromPubkey
             ?: peers.contacts().firstOrNull { c -> peers.encPubsOf(str(c, "publickey")!!).any { sameKey(it, m.senderEncPub) } }?.let { str(it, "publickey") }
+            ?: ownDevices().firstOrNull { sameKey(it.encPub, m.senderEncPub) }?.pub
             ?: m.fromToken?.let { t -> runCatching { transport.whoIs(t) }.getOrNull() }
             ?: run { onWarn("message from a token nobody said whose it is — dropped", null); return null }
         val contact = findBySender(claimed)
         if (contact != null && peers.encPubsOf(str(contact, "publickey")!!).any { sameKey(it, m.senderEncPub) }) {
             return Who(str(contact, "publickey")!!, contact, m.senderEncPub, claimed)
+        }
+        // MIS APARATOS: el acta dice su llave; si selló con otra, no es él.
+        if (contact == null) ownDevice(claimed)?.let { own ->
+            if (!sameKey(own.encPub, m.senderEncPub)) { onWarn("message from one of my devices sealed with a key the record does not give it — dropped", null); return null }
+            return Who(own.pub, null, m.senderEncPub, own.pub, own)
         }
         val announced = try { transport.encPubOf(claimed) } catch (e: Exception) { onWarn("could not verify the sender key", e); return null }
         if (!sameKey(announced, m.senderEncPub)) { onWarn("message sealed with a key that is not the sender's — dropped", null); return null }

@@ -68,7 +68,12 @@ public actor Friends {
     }
     /// Quién escribió: `pubkey`, la llave con la que se le guarda; `device`, el aparato que escribió.
     /// `contact` solo si es amigo.
-    public struct Who: Sendable { public let pubkey: String; public let contact: JSON?; public let encPub: String; public let device: String }
+    public struct Who: Sendable {
+        public let pubkey: String; public let contact: JSON?; public let encPub: String; public let device: String
+        /// Otro aparato de MI cuenta (un miembro del acta): se le escribe sin ser amigo de nadie.
+        public var own: OwnDevice? = nil
+    }
+    public struct OwnDevice: Sendable, Equatable { public let pub: String; public let label: String?; public let encPub: String }
     /// Lo que devuelve `receive`: `handled` si era del protocolo de amigos; si no, la app sigue con `who`.
     public struct Received: Sendable { public let who: Who; public let handled: Bool }
     /// Un contacto fijo: no se quita ni se bloquea, y vuelve si falta.
@@ -120,6 +125,8 @@ public actor Friends {
     private let version: JSON?
     nonisolated public let pinned: [Pinned]
     private let now: @Sendable () -> Int64
+    /// El acta de la cuenta, la más reciente que tenga la app: dice cuáles son MIS otros aparatos.
+    private let ownRecord: @Sendable () async -> JSON?
     private var hooks = Hooks()
 
     private var online: [String: String] = [:]        // cuenta → token vivo (esta sesión)
@@ -129,9 +136,39 @@ public actor Friends {
 
     public init(transport: FriendsTransport, profile: Profile, peers: PeerBook, kv: KeyValueStore,
                 nickname: @escaping @Sendable () -> String, version: JSON? = nil, pinned: [Pinned] = [],
-                now: @escaping @Sendable () -> Int64 = { nowMs() }) {
+                now: @escaping @Sendable () -> Int64 = { nowMs() },
+                ownRecord: (@Sendable () async -> JSON?)? = nil) {
         self.transport = transport; self.profile = profile; self.peers = peers; self.kv = kv
         self.nickname = nickname; self.version = version; self.pinned = pinned; self.now = now
+        let record = profile.record
+        self.ownRecord = ownRecord ?? { record }
+    }
+
+    // MARK: mis otros aparatos (los del acta)
+
+    /// Los miembros del acta con llave de cifrado, menos este, los servicios (`cn`) y la MAESTRA de una
+    /// bóveda (la nombra su llave de comunicación, `cn: "vault"`, en el campo `vault`): esa solo sella.
+    /// Igual que `ownDevices` de `@dotrino/profile/friends` ≥ 0.22.2.
+    public func ownDevices() async -> [OwnDevice] {
+        let members = await ownRecord()?["members"]?.array ?? []
+        let masters = members.filter { $0["cn"]?.string == "vault" }.compactMap { $0["vault"]?.string }
+        return members.compactMap { m in
+            guard let pub = m["pub"]?.string, let enc = m["encPub"]?.string, !enc.isEmpty, m["cn"]?.string == nil else { return nil }
+            if same(pub, profile.publickey) || masters.contains(where: { same($0, pub) }) { return nil }
+            let label = m["label"]?.string
+            return OwnDevice(pub: pub, label: (label?.isEmpty ?? true) ? nil : label, encPub: enc)
+        }
+    }
+
+    public func ownDevice(_ pub: String?) async -> OwnDevice? {
+        guard let pub else { return nil }
+        return await ownDevices().first { same($0.pub, pub) }
+    }
+
+    /// A otro aparato mío, sellado a SU llave del acta. Si no es mío, `not-own-device`.
+    public func sendOwn(_ pub: String, _ payload: JSON, quiet: Bool = false) async throws {
+        guard let d = await ownDevice(pub) else { throw FriendsError(description: "not one of this account's devices", code: "not-own-device") }
+        try await transport.sendSealed(toPubkey: d.pub, payload, recipientEncPubs: [d.encPub], quiet: quiet)
     }
 
     public func setHooks(_ h: Hooks) { hooks = h }
@@ -366,11 +403,17 @@ public actor Friends {
         if claimed == nil {
             claimed = contacts().first { c in ((try? peers.encPubsOf(c["publickey"]?.string ?? "")) ?? []).contains { same($0, m.senderEncPub) } }?["publickey"]?.string
         }
+        if claimed == nil { claimed = await ownDevices().first(where: { same($0.encPub, m.senderEncPub) })?.pub }
         if claimed == nil, let t = m.fromToken { claimed = try? await transport.whoIs(t) }
         guard let claimed else { print("friends: message from a token nobody said whose it is: dropped"); return nil }
         let contact = findBySender(claimed)
         if let c = contact, let pk = c["publickey"]?.string, ((try? peers.encPubsOf(pk)) ?? []).contains(where: { same($0, m.senderEncPub) }) {
             return Who(pubkey: pk, contact: c, encPub: m.senderEncPub, device: claimed)
+        }
+        // MIS APARATOS: el acta dice su llave; si selló con otra, no es él.
+        if contact == nil, let own = await ownDevice(claimed) {
+            guard same(own.encPub, m.senderEncPub) else { print("friends: message from one of my devices sealed with a key the record does not give it: dropped"); return nil }
+            return Who(pubkey: own.pub, contact: nil, encPub: m.senderEncPub, device: own.pub, own: own)
         }
         guard let announced = try? await transport.encPubOf(claimed), same(announced, m.senderEncPub) else {
             print("friends: message sealed with a key that is not the sender's: dropped"); return nil

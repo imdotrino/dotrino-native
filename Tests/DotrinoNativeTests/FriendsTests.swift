@@ -61,6 +61,7 @@ final class FriendsTests: XCTestCase {
         let phone: Phone, peers: PeerBook, friends: Friends
         var requests: [Friends.Request] = []
         var others: [String] = []      // lo que no era del protocolo de amigos y llegó de un amigo
+        var fromMine: [Friends.Who] = []   // lo que llegó de otro aparato de mi cuenta
         init(_ net: Net, _ name: String, keys: SoftKeys = SoftKeys(), acta: JSON? = nil, pinned: [Friends.Pinned] = []) async {
             phone = Phone(net, name, keys: keys, acta: acta)
             peers = PeerBook(storage: PeerBook.MemoryStorage(), profile: phone.profile)
@@ -73,7 +74,9 @@ final class FriendsTests: XCTestCase {
                 guard let self else { return }
                 // Como haría la app con lo que no es del protocolo (un HELLO): su tarjeta y, si toca, pasar a su cuenta.
                 Task {
-                    guard let r = await self.friends.receive(m), !r.handled, r.who.contact != nil else { return }
+                    guard let r = await self.friends.receive(m), !r.handled else { return }
+                    if r.who.own != nil { self.fromMine.append(r.who); return }
+                    guard r.who.contact != nil else { return }
                     self.others.append(m.payload["type"]?.string ?? "?")
                     await self.friends.noteProfile(r.who.pubkey, m.payload)
                     _ = await self.friends.upgradeToAccount(r.who, m.payload)
@@ -142,6 +145,43 @@ final class FriendsTests: XCTestCase {
         await until("beto got it") { await beto.friends.incoming.count == 1 }
         try await beto.friends.request(pubkey: ana.pubkey, alias: "")   // she had asked: this accepts
         await until("both friends") { let a = await ana.people(), b = await beto.people(); return !a.isEmpty && !b.isEmpty }
+    }
+
+    /// Un acta con estos aparatos, la maestra de la bóveda y su llave de comunicación (`cn: "vault"`).
+    private func actaOf(_ devices: (SoftKeys, String)...) -> JSON {
+        let master = SoftKeys(), vault = SoftKeys()
+        var members: [JSON] = [
+            .object(["pub": .string(master.publickey), "encPub": .string(master.encPub), "label": ""]),
+            .object(["pub": .string(vault.publickey), "cn": "vault", "vault": .string(master.publickey)])
+        ]
+        for (k, label) in devices { members.append(.object(["pub": .string(k.publickey), "encPub": .string(k.encPub), "label": .string(label)])) }
+        return .object(["members": .array(members)])
+    }
+
+    func testMyOtherDevicesTalkWithoutBeingFriends() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
+        let record = actaOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa"))
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: record), pc = await Person(net, "PC", keys: pcKeys, acta: record)
+        let devices = await phone.friends.ownDevices()
+        XCTAssertEqual(devices.map { $0.label }, ["PC de casa"], "without me, the master or the vault")
+        try await pc.friends.sendOwn(phone.pubkey, ["type": "DM", "text": "vista previa", "mid": "m1", "ts": 1])
+        await until("the phone gets it as one of its devices") { phone.fromMine.contains { $0.own?.label == "PC de casa" } }
+        XCTAssertNil(phone.fromMine.first?.contact, "not a friend")
+        XCTAssertEqual(phone.fromMine.first?.pubkey, pc.pubkey)
+        let people = await phone.people()
+        XCTAssertTrue(people.isEmpty)
+        let eve = await Person(net, "Eve")
+        do { try await pc.friends.sendOwn(eve.pubkey, ["type": "DM"]); XCTFail("sent to someone who is not mine") }
+        catch let e as Friends.FriendsError { XCTAssertEqual(e.code, "not-own-device") }
+    }
+
+    func testAStrangerCannotPassForOneOfMyDevices() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: actaOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa")))
+        let eve = await Person(net, "Eve")
+        let m = SealedSession.Message(fromToken: eve.phone.token, fromPubkey: pcKeys.publickey, payload: ["type": "DM", "text": "soy tu pc"], senderEncPub: eve.phone.profile.encPub, queued: false, queuedAt: nil)
+        let r = await phone.friends.receive(m)
+        XCTAssertNil(r)
     }
 
     func testAStrangersMessageAndAnUnaskedAcceptGoNowhere() async throws {

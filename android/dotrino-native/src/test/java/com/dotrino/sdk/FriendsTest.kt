@@ -160,6 +160,48 @@ class FriendsTest {
         assertTrue(ana.forApp.isEmpty()); assertTrue(ana.friends.requests().isEmpty()); assertTrue(ana.people().isEmpty())
     }
 
+    /** Un acta con estos aparatos, la maestra de la bóveda y su llave de comunicación (`cn: "vault"`). */
+    private fun actaOf(vararg devices: Pair<SoftKeys, String>): JsonObject {
+        val master = SoftKeys(); val vault = SoftKeys()
+        return buildJsonObject {
+            put("members", buildJsonArray {
+                add(buildJsonObject { put("pub", master.publickey); put("encPub", master.encPub); put("label", "") })
+                add(buildJsonObject { put("pub", vault.publickey); put("cn", "vault"); put("vault", master.publickey) })
+                devices.forEach { (k, label) -> add(buildJsonObject { put("pub", k.publickey); put("encPub", k.encPub); put("label", label) }) }
+            })
+        }
+    }
+
+    @Test fun myOtherDevicesTalkWithoutBeingFriends() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val acta = actaOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, acta); val pc = Person(net, "PC", pcKeys, acta)
+        // Sin mí, sin la maestra y sin la bóveda.
+        assertEquals(listOf("PC de casa"), phone.friends.ownDevices().map { it.label })
+        val got = CopyOnWriteArrayList<Friends.Who>()
+        phone.phone.onMessage { m -> runBlocking { phone.friends.receive(m)?.let { if (!it.handled) got.add(it.who) } } }
+        pc.friends.sendOwn(phone.pubkey, buildJsonObject { put("type", "DM"); put("text", "vista previa") })
+        until("the phone gets it as one of its devices") { got.any { it.own?.label == "PC de casa" } }
+        val who = got.first { it.own != null }
+        assertNull("not a friend", who.contact)
+        assertEquals(pc.pubkey, who.pubkey)
+        assertTrue(phone.people().isEmpty())
+        // A quien no es mío no se le escribe por aquí.
+        val stranger = Person(net, "Eve")
+        val e = runCatching { pc.friends.sendOwn(stranger.pubkey, buildJsonObject { put("type", "DM") }) }.exceptionOrNull() as Friends.FriendsError
+        assertEquals("not-own-device", e.code)
+    }
+
+    @Test fun aStrangerCannotPassForOneOfMyDevices() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val pcKeys = SoftKeys()
+        val acta = actaOf(phoneKeys to "Teléfono", pcKeys to "PC de casa")
+        val phone = Person(net, "Tel", phoneKeys, acta); val eve = Person(net, "Eve")
+        // Eve dice ser la PC y sella con SU llave: el acta da otra.
+        val m = SealedSession.Message(eve.phone.token, pcKeys.publickey,
+            buildJsonObject { put("type", "DM"); put("text", "soy tu pc") }, eve.phone.profile.encPub, false, null)
+        assertNull(phone.friends.receive(m))
+    }
+
     @Test fun aForgedSenderIsDropped() = runBlocking {
         val net = Net(); val ana = Person(net, "Ana"); val beto = Person(net, "Beto"); val eve = Person(net, "Eve")
         until("code") { ana.friends.code != null }
