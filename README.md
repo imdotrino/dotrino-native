@@ -106,7 +106,7 @@ del usuario por mensaje dirigido — CONVENCIONES §4.1):
 | Pieza | Qué es | Original en JS |
 |---|---|---|
 | `IdentitySealing` | el sobre `{ app, sealed, from }`: sellado con el sobre de la identidad a TODAS las llaves de la persona, y dice quién selló | `proxy-client` `identitySealing` |
-| `SealedSession` | una conexión que se mantiene (reconecta, re-identifica, re-anuncia la llave, cambia de proxio tras 3 fallos) y exige el sellado en las dos direcciones; código corto (`requestPairingCode`/`redeemPairingCode`) y `whoIs` | `WebSocketProxyClient` con `requireSealed` |
+| `SealedSession` | una conexión que se mantiene (reconecta, re-identifica, re-anuncia la llave, cambia de proxio tras 3 fallos) y exige el sellado en las dos direcciones; **rearma los mensajes grandes** (`MessageParts`, 0.52.1: lo que pasa de 768 KB llega en partes selladas, como las corta `parts.js`, y se agrupa por la llave que selló); código corto (`requestPairingCode`/`redeemPairingCode`) y `whoIs` | `WebSocketProxyClient` con `requireSealed` |
 | `PeerBook` | el libro de contactos del perfil (el MISMO registro que la identidad: `peers:peers.<pid>.v1`), tarjetas de perfil, calificaciones firmadas y avales verificados | `vault/peerStore.js` + `vault/core.js` |
 | `DirectTransport` | el camino directo (escalones 2 y 3): la interfaz; libwebrtc va aparte en **`dotrino-webrtc`** (Android) / **`DotrinoNativeWebRTC`** (iOS) porque pesa ~10 MB por arquitectura | `webrtc.js` |
 | `Reputation` | el registro de reputación (`rep.dotrino.com`): calificar por eje firmado con la cadena del acta, releer lo propio y ponderar por la red de confianza | `createVaultReputation` |

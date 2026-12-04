@@ -57,6 +57,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     public var onWarn: (String, Error?) -> Void = { _, _ in }
     private var direct: DirectTransport?
     private var push: PushToken?
+    /// Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them.
+    private let parts = MessageParts()
 
     /// An APNs registration: the token, the app's bundle id and the APNs environment.
     public struct PushToken: Sendable, Equatable {
@@ -236,10 +238,27 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         let bin = inc.packed.flatMap { BinPack.isBinSealed($0) ? $0 : nil }
         guard bin != nil || sealing.isSealed(inc.payload) else { onWarn("dropped a message that arrived unsealed", nil); return }
         // Sealed to somebody else, or tampered with: staying quiet is the point.
-        guard let opened = try? (bin.map { try sealing.openBinary($0) } ?? sealing.open(inc.payload)) else { return }
+        let payload: JSON, senderEncPub: String
+        if let bin {
+            guard let (inner, sender) = try? sealing.openBinaryPacked(bin) else { return }
+            if MessageParts.isPart(inner.json) {
+                // A part of a big message (`parts.js`): grouped by the key that sealed it.
+                do { guard let whole = try parts.add(sender: sender, packed: inner) else { return }; payload = whole }
+                catch { onWarn("dropped a bad part of a message", error); return }
+            } else { payload = inner.resolved() }
+            senderEncPub = sender
+        } else {
+            guard let opened = try? sealing.open(inc.payload) else { return }
+            if MessageParts.isPart(opened.payload) {
+                do { guard let whole = try parts.add(sender: opened.senderEncPub, json: opened.payload) else { return }; payload = whole }
+                catch { onWarn("dropped a bad part of a message", error); return }
+            } else { payload = opened.payload }
+            senderEncPub = opened.senderEncPub
+        }
+        guard payload.object != nil else { onWarn("dropped a sealed payload that is not an object", nil); return }
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
-        let m = Message(fromToken: inc.from, fromPubkey: claimed, payload: opened.payload,
-                        senderEncPub: opened.senderEncPub, queued: inc.queued, queuedAt: inc.queuedAt)
+        let m = Message(fromToken: inc.from, fromPubkey: claimed, payload: payload,
+                        senderEncPub: senderEncPub, queued: inc.queued, queuedAt: inc.queuedAt)
         lock.withLock { Array(messageListeners.values) }.forEach { $0(m) }
     }
 

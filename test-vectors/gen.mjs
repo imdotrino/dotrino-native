@@ -235,6 +235,19 @@ const lan = {
     .map(([kind, data]) => ({ kind, data, txt: LW.txtEntries(kind, data).map(b64) })),
 }
 
+// Mensajes grandes en partes (parts.js): un DM con bytes, troceado como lo trocea el pilar, y uno
+// de texto. La prueba nativa los rearma y compara con lo que se mandó.
+const PT = await import(join(pcSrc, 'parts.js'))
+const partsData = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 250, 251, 252, 253, 254, 255])
+const partsBinMsg = { type: 'DM', mid: 'm1', text: 'hola', file: { name: 'a.mp4', mime: 'video/mp4', data: partsData } }
+const partsTextMsg = { type: 'DM', mid: 'm2', text: 'un texto largo' }
+const parts = {
+  bin: PT.splitBinParts(pack(partsBinMsg), 40).map(b64),
+  binData: b64(partsData),
+  text: PT.splitParts(JSON.stringify(partsTextMsg), 10),
+  textMsg: partsTextMsg,
+}
+
 writeFileSync(join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json'), JSON.stringify({
   profile: { encPrivateJwk: phoneEnc.encPrivateJwk, encPub: phoneEnc.encPublickey, encKeyId: (await pubkeyId(phoneEnc.encPublickey)).slice(0, 16), senderEncPub, envelope: profileEnvelope, plain: profilePlain },
   appSealed: { app: 'messenger', envelope: appSealed, msg: sealedMsg, senderEncPub },
@@ -252,5 +265,6 @@ writeFileSync(join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json'), 
   keyid: { publickey: dev.publickey, id: await pubkeyId(dev.publickey), label: await keyLabel(dev.publickey) },
   ble,
   lan,
+  parts,
 }, null, 2))
 console.log('vectors.json written')

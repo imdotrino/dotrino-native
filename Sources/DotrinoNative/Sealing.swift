@@ -58,6 +58,15 @@ public final class IdentitySealing: @unchecked Sendable {
     /// usual envelope with the message key inside, and with it the package comes out of `ct`. Its
     /// bytes reach the app as base64 (`BinPack.Packed.resolved`).
     public func openBinary(_ p: BinPack.Packed) throws -> Opened {
+        let (inner, sender) = try openBinaryPacked(p)
+        let payload = inner.resolved()
+        guard payload.object != nil else { throw SealingError(description: "sealed payload is not an object", code: "bad-payload") }
+        return Opened(payload: payload, senderEncPub: sender)
+    }
+
+    /// The same, but the package as it came out, with its bytes still apart: a PART of a big
+    /// message (`MessageParts`) is joined as bytes, not as base64.
+    public func openBinaryPacked(_ p: BinPack.Packed) throws -> (BinPack.Packed, String) {
         guard BinPack.isBinSealed(p), let k = p.json["k"], let iv = p.bytes(of: p.json["iv"]), let ct = p.bytes(of: p.json["ct"]) else {
             throw SealingError(description: "not a binary sealed envelope", code: "not-sealed")
         }
@@ -66,8 +75,6 @@ public final class IdentitySealing: @unchecked Sendable {
         let plain: Data
         do { plain = try Crypto.aesGcmOpen(key: try Crypto.fromB64(cek), iv: iv, ct: ct) }
         catch { throw SealingError(description: "the message does not open with its key: \(error)", code: "undecipherable") }
-        let payload = try BinPack.unpack(plain).resolved()
-        guard payload.object != nil else { throw SealingError(description: "sealed payload is not an object", code: "bad-payload") }
-        return Opened(payload: payload, senderEncPub: key.senderEncPub)
+        return (try BinPack.unpack(plain), key.senderEncPub)
     }
 }

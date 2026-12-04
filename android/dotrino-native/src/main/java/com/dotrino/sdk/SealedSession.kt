@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -71,6 +72,8 @@ class SealedSession(
     private var loop: Job? = null
     private var urlIndex = 0
 
+    /** Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them. */
+    private val parts = MessageParts()
     private val messageListeners = CopyOnWriteArrayList<(Message) -> Unit>()
     private val statusListeners = CopyOnWriteArrayList<(Status) -> Unit>()
     private val eventListeners = CopyOnWriteArrayList<(ProxyConnection.Event) -> Unit>()
@@ -219,12 +222,26 @@ class SealedSession(
             onWarn("dropped a message that arrived unsealed", null)
             return
         }
-        val opened = try { if (bin != null) sealing.openBinary(bin) else sealing.open(inc.payload) } catch (e: Exception) {
+        val payload: JsonElement
+        val senderEncPub: String
+        if (bin != null) {
             // Sealed to somebody else, or tampered with. Staying quiet is the point.
-            return
+            val (inner, sender) = try { sealing.openBinaryPacked(bin) } catch (e: Exception) { return }
+            payload = if (MessageParts.isPart(inner.json)) {
+                // A part of a big message (`parts.js`): grouped by the key that sealed it.
+                try { parts.add(sender, inner) ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
+            } else inner.resolved()
+            senderEncPub = sender
+        } else {
+            val opened = try { sealing.open(inc.payload) } catch (e: Exception) { return }
+            payload = if (MessageParts.isPart(opened.payload)) {
+                try { parts.add(opened.senderEncPub, opened.payload) ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
+            } else opened.payload
+            senderEncPub = opened.senderEncPub
         }
+        if (payload !is JsonObject) { onWarn("dropped a sealed payload that is not an object", null); return }
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
-        val m = Message(inc.from, claimed, opened.payload, opened.senderEncPub, inc.queued, inc.queuedAt)
+        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt)
         messageListeners.forEach { runCatching { it(m) } }
     }
 
