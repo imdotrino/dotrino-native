@@ -77,6 +77,7 @@ object DotrinoRing {
     fun playDone(ctx: Context, level: Level = Level.HIGH) = play(ctx, level.res)
 
     private fun play(ctx: Context, res: Int) {
+        if (!RingBurst.takesTurn(res)) return
         val am = ctx.getSystemService(AudioManager::class.java)
         val nm = ctx.getSystemService(NotificationManager::class.java)
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
@@ -89,5 +90,25 @@ object DotrinoRing {
         mp.setOnCompletionListener { playing.remove(it); it.release() }
         mp.setOnErrorListener { p, _, _ -> playing.remove(p); p.release(); true }
         mp.start()
+    }
+}
+
+/**
+ * UNA TANDA, UN TRINO (dueño, 2026-12-04: «suenan juntos… bastaría con que suenen una sola vez por
+ * un conjunto»). Lo que llega dentro de [BURST_MS] desde el último trino de ese mismo sonido no
+ * vuelve a sonar: diez mensajes seguidos son un trino, no diez. El aviso se enseña igual; solo se
+ * calla el sonido. Aparte de [DotrinoRing] para poder probarlo sin Android.
+ */
+internal object RingBurst {
+    const val BURST_MS = 5000L
+    private val lastPlayed = HashMap<Int, Long>()
+
+    /** Si a este sonido le toca sonar ahora (y, si sí, apunta que sonó). */
+    @Synchronized
+    fun takesTurn(res: Int, now: Long = android.os.SystemClock.elapsedRealtime()): Boolean {
+        val last = lastPlayed[res]
+        if (last != null && now - last < BURST_MS) return false
+        lastPlayed[res] = now
+        return true
     }
 }

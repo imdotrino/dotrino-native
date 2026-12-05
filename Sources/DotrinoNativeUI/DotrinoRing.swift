@@ -31,7 +31,27 @@ public enum DotrinoRing {
     /// Toca el trino de TERMINADO (lo que pediste ya acabó).
     public static func playDone(_ level: Level = .high) { play("dotrino-done-\(level.rawValue)") }
 
+    /// UNA TANDA, UN TRINO (dueño, 2026-12-04: «suenan juntos… bastaría con que suenen una sola vez
+    /// por un conjunto»). Lo que llega dentro de `burst` segundos desde el último trino de ese mismo
+    /// sonido no vuelve a sonar: diez mensajes seguidos son un trino, no diez. El aviso se enseña
+    /// igual; solo se calla el sonido. Igual en Android (`DotrinoRing.kt`).
+    public static let burst: TimeInterval = 5
+    private static var lastPlayed: [String: Date] = [:]
+
+    /// Si al trino de aviso le toca sonar ahora (y, si sí, apunta que sonó). Para un aviso local con
+    /// la app de fondo: con `false`, el aviso va sin sonido.
+    public static func ringTakesTurn() -> Bool { takesTurn("dotrino-ring") }
+
+    static func takesTurn(_ name: String, now: Date = Date()) -> Bool {
+        lock.withLock {
+            if let last = lastPlayed[name], now.timeIntervalSince(last) < burst { return false }
+            lastPlayed[name] = now
+            return true
+        }
+    }
+
     private static func play(_ name: String) {
+        guard takesTurn(name) else { return }
         let sid: SystemSoundID? = lock.withLock {
             if let id = ids[name] { return id }
             guard let url = Bundle.module.url(forResource: name, withExtension: "caf")
