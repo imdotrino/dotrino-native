@@ -497,7 +497,11 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             if let before = tokenPubkeys[from], !Delegation.samePubkey(before, pk) { return (false, false) }
             tokenPubkeys[from] = pk
             tokenSpeaks[from] = Set((msg["speaks"]?.array ?? []).prefix(32).compactMap(\.string))
-            return (true, !helloSent.contains(from) && myPublickey != nil)
+            // Once, so it does not bounce forever; unless it asks (`ask`, from `locate` of the JS
+            // client ≥ 0.50.0): whoever looks for where I am needs the answer even if I had greeted
+            // it before. The answer carries no `ask`, so it does not bounce either.
+            let asks = msg["ask"]?.bool == true
+            return (true, (!helloSent.contains(from) || asks) && myPublickey != nil)
         }
         guard ok else { return }
         if answer { try? helloTo(from) }

@@ -433,7 +433,11 @@ class ProxyConnection(
         if (before != null && !Delegation.samePubkey(before, pk)) return
         tokenPubkeys[from] = pk
         tokenSpeaks[from] = (msg["speaks"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }.take(32).toSet()
-        if (from !in helloSent && myPublickey != null) runCatching { helloTo(from) }
+        // Once, so it does not bounce forever; unless it asks (`ask`, from `locate` of the JS client
+        // ≥ 0.50.0): whoever looks for where I am needs the answer even if I had greeted it before.
+        // The answer carries no `ask`, so it does not bounce either.
+        val asks = (msg["ask"] as? JsonPrimitive)?.content == "true"
+        if ((from !in helloSent || asks) && myPublickey != null) runCatching { helloTo(from) }
         emit(Event.PeerIdentity(from, pk))
     }
 
