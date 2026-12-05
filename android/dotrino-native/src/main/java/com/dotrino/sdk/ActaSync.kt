@@ -46,12 +46,16 @@ object ActaSync {
         val candidates = chain.ifEmpty { listOfNotNull(single) }
         if (candidates.isEmpty()) throw ActaSyncError("the vault sent no record", "no-record")
         val current = profile.acta
-        val adopted = Acta.adoptChain(candidates, current)
+        var adopted = Acta.adoptChain(candidates, current)
         if (adopted == null) {
             val why = candidates.maxByOrNull { (it["seq"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0 }?.let { Acta.canAdopt(it, current).second }
             // The same record as mine: there is nothing newer, which is not an error.
             if (why == "same-record" || why == "lower-seq") return profile
-            throw ActaSyncError("the vault's record does not chain from this phone's: $why", "not-adopted")
+            // A sibling vault that joined after my record does not keep it, so its short chain
+            // cannot reach me: up by the sealer chain, which every answer carries (as the identity does).
+            val sealers = (res["sealerChain"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            val (bySealers, sealersWhy) = Acta.adoptSealerChain(sealers, current)
+            adopted = bySealers ?: throw ActaSyncError("the vault's record does not chain from this phone's: $why; $sealersWhy", "not-adopted")
         }
         profile.pid?.let { save(Profile.actaKey(it), adopted.toString()) }
         return profile.withActa(adopted)

@@ -14,7 +14,16 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object Acta {
     /** The capabilities this reader knows. One it does not know is not a capability FOR IT. */
-    val CAPS = listOf("sign", "store", "read", "secrets", "admin", "approve", "passwords", "sealer", "unattended", "replica")
+    val CAPS = listOf("sign", "store", "read", "secrets", "admin", "approve", "passwords", "sealer", "unattended", "replica", "terminal", "desktop")
+
+    /** `renounceIsFresh`: its `ts` is later than the member's last renounce the record saw (`renouncedAt`). */
+    fun renounceIsFresh(acta: JsonObject?, record: JsonObject): Boolean {
+        val ts = (record["ts"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull() ?: return false
+        if (!ts.isFinite()) return false
+        val m = member(acta, (record["member"] as? JsonPrimitive)?.content ?: return false) ?: return false
+        val since = (m["renouncedAt"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull() ?: 0.0
+        return ts > since
+    }
 
     private fun member(acta: JsonObject?, pub: String): JsonObject? =
         (acta?.get("members") as? JsonArray)?.firstOrNull { (it as? JsonObject)?.get("pub")?.let { p -> (p as? JsonPrimitive)?.content } == pub } as? JsonObject
@@ -22,7 +31,10 @@ object Acta {
     fun effectiveCaps(acta: JsonObject?, pub: String, extraRenounces: JsonArray = JsonArray(emptyList())): List<String> {
         val m = member(acta, pub) ?: return emptyList()
         val removed = HashSet<String>()
-        for (r in ((acta?.get("renounced") as? JsonArray).orEmpty() + extraRenounces)) {
+        // The loose ones must be NEW (`renounceIsFresh`): a replayed one does not take back what
+        // the master granted afterwards. Those in the record were already sealed.
+        val loose = extraRenounces.filter { it is JsonObject && renounceIsFresh(acta, it) }
+        for (r in ((acta?.get("renounced") as? JsonArray).orEmpty() + loose)) {
             val o = r as? JsonObject ?: continue
             if ((o["member"] as? JsonPrimitive)?.content == pub) {
                 for (c in (o["caps"] as? JsonArray).orEmpty()) (c as? JsonPrimitive)?.content?.let { removed.add(it) }
@@ -218,5 +230,29 @@ object Acta {
             if (canAdopt(a, cur).first) { cur = a; adopted = a }
         }
         return adopted
+    }
+
+    /**
+     * `adoptSealerChain`: catch up by the SEALER chain when the vault that answered does not keep
+     * my record (a sibling vault that joined later has no history before it). The first link above
+     * mine by [canAdopt]; each next one verified, anchored to the previous one when it says so, and
+     * sealed by someone the previous link lets seal. All the authority comes from my record.
+     * Returns (newest record or null, reason).
+     */
+    fun adoptSealerChain(sealerChain: List<JsonObject>, current: JsonObject?): Pair<JsonObject?, String> {
+        if (current == null) return null to "no-current-record"
+        val pid = str(current["profileId"]); val ks = int(current["seq"]) ?: 0
+        val links = sealerChain.filter { str(it["profileId"]) == pid && (int(it["seq"]) ?: 0) > ks }.sortedBy { int(it["seq"]) ?: 0 }
+        if (links.isEmpty()) return null to "nothing-to-adopt"
+        val first = canAdopt(links[0], current)
+        if (!first.first) return null to "sealer-chain:${first.second}"
+        for (i in 1 until links.size) {
+            val prev = links[i - 1]; val a = links[i]
+            verify(a, pid)?.let { return null to "sealer-chain:link-$i:$it" }
+            val anchor = a["sealerAnchor"] as? JsonObject
+            if (anchor != null && (int(anchor["seq"]) != int(prev["seq"]) || str(anchor["hash"]) != hash(prev))) return null to "sealer-chain:link-$i:not-chained"
+            if (!canSeal(prev, str(a["sealedBy"]))) return null to "sealer-chain:link-$i:unauthorized-sealer"
+        }
+        return links.last() to "sealer-chain"
     }
 }

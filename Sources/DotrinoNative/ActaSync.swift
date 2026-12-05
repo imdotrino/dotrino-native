@@ -36,12 +36,20 @@ public enum ActaSync {
         let candidates = chain.isEmpty ? [res["acta"]].compactMap { $0?.objectValue } : chain
         if candidates.isEmpty { throw ActaSyncError("the vault sent no record", code: "no-record") }
         let current = profile.record
-        guard let adopted = Acta.adoptChain(candidates, current) else {
+        let adopted: JSON
+        if let a = Acta.adoptChain(candidates, current) { adopted = a } else {
             let newest = candidates.max { ($0["seq"]?.int ?? 0) < ($1["seq"]?.int ?? 0) }!
             let why = Acta.canAdopt(newest, current).reason
             // The same record as mine, or an older one: there is nothing newer, which is not an error.
             if why == "same-record" || why == "lower-seq" { return profile }
-            throw ActaSyncError("the vault's record does not chain from this phone's: \(why)", code: "not-adopted")
+            // A sibling vault that joined after my record does not keep it, so its short chain
+            // cannot reach me: up by the sealer chain, which every answer carries (as the identity does).
+            let sealers = (res["sealerChain"]?.array ?? []).compactMap { $0.objectValue }
+            let s = Acta.adoptSealerChain(sealers, current)
+            guard let bySealers = s.record else {
+                throw ActaSyncError("the vault's record does not chain from this phone's: \(why); \(s.reason)", code: "not-adopted")
+            }
+            adopted = bySealers
         }
         if let pid = profile.pid { try save(Profile.actaKey(pid), adopted.text) }
         return profile.withActa(adopted)

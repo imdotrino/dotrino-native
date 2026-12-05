@@ -137,7 +137,7 @@ const actaA = {
 }
 const acta = []
 for (const [pub, cap, extra] of [['P1', 'sign'], ['P1', 'future-cap'], ['P2', 'sign'], ['P3', 'sign'], ['P3', 'store'],
-  ['P1', 'read', [{ member: 'P1', caps: ['read'] }]], ['P9', 'sign']]) {
+  ['P1', 'read', [{ member: 'P1', caps: ['read'] }]], ['P1', 'read', [{ member: 'P1', caps: ['read'], ts: 1790000000000 }]], ['P9', 'sign']]) {
   acta.push({ pub, cap, extra: extra || [], can: memberCan(actaA, pub, cap, extra || []) })
 }
 
@@ -181,6 +181,35 @@ let chainCur = g1; let chainWon = null
 for (const k of [...chainOrder].sort((x, y) => named[x].seq - named[y].seq)) {
   if ((await ActaJs.canAdopt({ candidate: named[k], current: chainCur })).adopt) { chainCur = named[k]; chainWon = k }
 }
+// Una SEGUNDA BÓVEDA que entra como selladora (w4, la sella el PC) y sella ella la siguiente (w5).
+// Esa bóveda no guarda las actas de antes de entrar: a un teléfono que se quedó en la g2 le
+// contesta con w5 sola, que no entra (la selló alguien que la g2 no conoce). Lo que sí entra es la
+// cadena de selladoras [g1, w4, w5] que viaja en cada respuesta (`adoptSealerChainNow` de core.js).
+const sW = await makeDeviceKey({ label: 'windows vault' })
+const w4 = await ActaJs.sealActa({ acta: await ActaJs.applyChanges(g3, [{ op: 'admit', member: { pub: sW.publickey, caps: ['sealer', 'sign'], label: 'windows' } }], { by: sA.publickey, now: 1790000002000 }), privateJwk: sA.privateJwk })
+const w5 = await ActaJs.sealActa({ acta: await ActaJs.applyChanges(w4, [{ op: 'label', pub: sB.publickey, label: 'tablet' }], { by: sW.publickey, now: 1790000003000 }), privateJwk: sW.privateJwk })
+Object.assign(named, { w4, w5 })
+async function adoptSealerChainJs (links, current) {
+  links = links.filter((a) => a.profileId === current.profileId && a.seq > current.seq).sort((a, b) => a.seq - b.seq)
+  if (!links.length) return { won: null, reason: 'nothing-to-adopt' }
+  const first = await ActaJs.canAdopt({ candidate: links[0], current })
+  if (!first.adopt) return { won: null, reason: 'sealer-chain:' + first.reason }
+  for (let i = 1; i < links.length; i++) {
+    const prev = links[i - 1]; const a = links[i]
+    const v = await ActaJs.verifyActa({ acta: a, expectedProfileId: current.profileId })
+    if (!v.ok) return { won: null, reason: `sealer-chain:link-${i}:${v.reason}` }
+    const an = a.sealerAnchor
+    if (an && (an.seq !== prev.seq || an.hash !== await ActaJs.actaHash(prev))) return { won: null, reason: `sealer-chain:link-${i}:not-chained` }
+    if (!ActaJs.canSeal(prev, a.sealedBy)) return { won: null, reason: `sealer-chain:link-${i}:unauthorized-sealer` }
+  }
+  return { won: links[links.length - 1], reason: 'sealer-chain' }
+}
+const sealerCases = []
+for (const [chain, from] of [[['g1', 'w4', 'w5'], 'g2'], [['w5'], 'g2'], [['g1', 'w4', 'tampered', 'w5'], 'g2'], [['g1'], 'g2']]) {
+  const r = await adoptSealerChainJs(chain.map((k) => named[k]), named[from])
+  sealerCases.push({ chain, from, won: r.won ? Object.keys(named).find((k) => named[k] === r.won) : null, reason: r.reason })
+}
+const shortFromSibling = (await ActaJs.canAdopt({ candidate: w5, current: g2 })).reason
 const actaHashes = Object.fromEntries(await Promise.all(Object.entries(named).map(async ([k, a]) => [k, await ActaJs.actaHash(a)])))
 
 // 12) BLUETOOTH (proxy-client docs/bluetooth.md): la llave del canal sale de un ECDH efímero
@@ -256,7 +285,7 @@ writeFileSync(join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json'), 
   store: { digests, plans },
   actaProfile: { signPrivateJwk: repSign.privateJwk, encPrivateJwk: repEnc.encPrivateJwk, acta: repActa },
   acta: { acta: actaA, cases: acta },
-  actaSync: { actas: named, adopt: actaCases, verify: actaVerify, hashes: actaHashes, chain: { from: 'g1', order: chainOrder, won: chainWon } },
+  actaSync: { actas: named, adopt: actaCases, verify: actaVerify, hashes: actaHashes, chain: { from: 'g1', order: chainOrder, won: chainWon }, sealerChain: sealerCases, shortFromSibling },
   broadcast,
   canon,
   sign: { privateJwk: dev.privateJwk, publickey: dev.publickey, data, signature },

@@ -6,12 +6,25 @@ import Foundation
 /// string, like the JS does. Same piece as `Acta.kt`, checked against the same vectors.
 public enum Acta {
     /// The capabilities this reader knows. One it does not know is not a capability FOR IT.
-    public static let caps = ["sign", "store", "read", "secrets", "admin", "approve", "passwords", "sealer", "unattended", "replica"]
+    public static let caps = ["sign", "store", "read", "secrets", "admin", "approve", "passwords", "sealer", "unattended", "replica", "terminal", "desktop"]
+
+    /// `renounceIsFresh`: its `ts` is later than the member's last renounce the record saw (`renouncedAt`).
+    public static func renounceIsFresh(_ acta: JSON?, _ record: JSON) -> Bool {
+        func num(_ j: JSON?) -> Double? {
+            switch j { case .int(let n)?: return Double(n); case .double(let d)?: return d; default: return nil }
+        }
+        guard let ts = num(record["ts"]), ts.isFinite, let who = record["member"]?.string,
+              let m = acta?["members"]?.array?.first(where: { $0["pub"]?.string == who }) else { return false }
+        return ts > (num(m["renouncedAt"]) ?? 0)
+    }
 
     public static func effectiveCaps(_ acta: JSON?, _ pub: String, _ extraRenounces: [JSON] = []) -> [String] {
         guard let m = acta?["members"]?.array?.first(where: { $0["pub"]?.string == pub }) else { return [] }
         var removed = Set<String>()
-        for r in (acta?["renounced"]?.array ?? []) + extraRenounces where r["member"]?.string == pub {
+        // The loose ones must be NEW (`renounceIsFresh`): a replayed one does not take back what
+        // the master granted afterwards. Those in the record were already sealed.
+        let loose = extraRenounces.filter { renounceIsFresh(acta, $0) }
+        for r in (acta?["renounced"]?.array ?? []) + loose where r["member"]?.string == pub {
             for c in r["caps"]?.array ?? [] { if let c = c.string { removed.insert(c) } }
         }
         return (m["caps"]?.array ?? []).compactMap(\.string).filter { caps.contains($0) && !removed.contains($0) }
@@ -176,5 +189,29 @@ public enum Acta {
         for a in chain.enumerated().sorted(by: { ($0.element["seq"]?.int ?? 0, $0.offset) < ($1.element["seq"]?.int ?? 0, $1.offset) }).map(\.element)
         where canAdopt(a, cur).adopt { cur = a; adopted = a }
         return adopted
+    }
+
+    /// `adoptSealerChain`: catch up by the SEALER chain when the vault that answered does not keep
+    /// my record (a sibling vault that joined later has no history before it). The first link above
+    /// mine by [canAdopt]; each next one verified, anchored to the previous one when it says so, and
+    /// sealed by someone the previous link lets seal. All the authority comes from my record.
+    public static func adoptSealerChain(_ sealerChain: [JSON], _ current: JSON?) -> (record: JSON?, reason: String) {
+        guard let current else { return (nil, "no-current-record") }
+        let pid = current["profileId"]?.string, ks = current["seq"]?.int ?? 0
+        let links = sealerChain.filter { $0["profileId"]?.string == pid && ($0["seq"]?.int ?? 0) > ks }
+            .sorted { ($0["seq"]?.int ?? 0) < ($1["seq"]?.int ?? 0) }
+        guard let head = links.first else { return (nil, "nothing-to-adopt") }
+        let first = canAdopt(head, current)
+        if !first.adopt { return (nil, "sealer-chain:\(first.reason)") }
+        for i in links.indices.dropFirst() {
+            let prev = links[i - 1], a = links[i]
+            if let bad = verify(a, expectedProfileId: pid) { return (nil, "sealer-chain:link-\(i):\(bad)") }
+            if let anchor = a["sealerAnchor"]?.objectValue {
+                let prevHash = try? hash(prev)
+                if anchor["seq"]?.int != prev["seq"]?.int || anchor["hash"]?.string != prevHash { return (nil, "sealer-chain:link-\(i):not-chained") }
+            }
+            if !canSeal(prev, a["sealedBy"]?.string) { return (nil, "sealer-chain:link-\(i):unauthorized-sealer") }
+        }
+        return (links.last, "sealer-chain")
     }
 }

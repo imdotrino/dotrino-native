@@ -56,4 +56,19 @@ class ActaSyncTest {
         // Nothing newer than what I have: nothing to adopt.
         assertNull(Acta.adoptChain(listOf(actas.getValue("g2"), actas.getValue("g1")), actas.getValue("g3")))
     }
+
+    @Test fun aSiblingVaultThatJoinedLaterIsReachedByTheSealerChain() {
+        // The sibling vault does not keep the phone's record: its answer alone does not enter
+        // (what the tablet showed, 2026-12-05), and the sealer chain it carries does, as in the pilar.
+        assertEquals(s(v, "shortFromSibling"), Acta.canAdopt(actas.getValue("w5"), actas.getValue("g2")).second)
+        assertNull(Acta.adoptChain(listOf(actas.getValue("w5")), actas.getValue("g2")))
+        for (c in v["sealerChain"] as JsonArray) {
+            val o = c.jsonObject
+            val chain = (o["chain"] as JsonArray).map { actas.getValue((it as JsonPrimitive).content) }
+            val (won, reason) = Acta.adoptSealerChain(chain, actas.getValue(s(o, "from")!!))
+            val what = (o["chain"] as JsonArray).joinToString(",")
+            assertEquals(what, s(o, "reason"), reason)
+            assertEquals(what, s(o, "won")?.let { Acta.hash(actas.getValue(it)) }, won?.let(Acta::hash))
+        }
+    }
 }

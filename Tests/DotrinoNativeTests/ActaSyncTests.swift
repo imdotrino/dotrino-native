@@ -42,4 +42,19 @@ final class ActaSyncTests: XCTestCase {
         XCTAssertEqual(try won.map(Acta.hash), try Acta.hash(a[c["won"]!.string!]!))
         XCTAssertNil(Acta.adoptChain([a["g2"]!, a["g1"]!], a["g3"]!), "nothing newer than mine")
     }
+
+    func testASiblingVaultThatJoinedLaterIsReachedByTheSealerChain() throws {
+        // The sibling vault does not keep the phone's record: its answer alone does not enter
+        // (what the tablet showed, 2026-12-05), and the sealer chain it carries does, as in the pilar.
+        let a = try actas(), vv = try v()
+        XCTAssertEqual(Acta.canAdopt(a["w5"]!, a["g2"]!).reason, vv["shortFromSibling"]?.string)
+        XCTAssertNil(Acta.adoptChain([a["w5"]!], a["g2"]!))
+        for c in try XCTUnwrap(vv["sealerChain"]?.array) {
+            let names = c["chain"]!.array!.compactMap { $0.string }
+            let r = Acta.adoptSealerChain(names.map { a[$0]! }, a[c["from"]!.string!]!)
+            let what = names.joined(separator: ",")
+            XCTAssertEqual(r.reason, c["reason"]?.string, what)
+            XCTAssertEqual(try r.record.map(Acta.hash), try c["won"]?.string.map { try Acta.hash(a[$0]!) }, what)
+        }
+    }
 }
