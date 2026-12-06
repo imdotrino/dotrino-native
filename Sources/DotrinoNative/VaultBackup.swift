@@ -42,8 +42,7 @@ public final class VaultBackup: @unchecked Sendable {
             defer { conn.close() }
             try await conn.connect()
             try? await conn.identifyAs(profile.publickey) { try self.profile.signData($0) }
-            let account = Account(id: "backup", name: "", profileId: profile.profileId, vault: link.master, proxy: link.proxy, cert: link.cert, deviceId: link.deviceId)
-            let vault = VaultClient(account: account, keys: profile.deviceKeys, conn: conn, knownActa: { [profile] in profile.record })
+            let vault = profile.vaultClient(conn, id: "backup")!   // `link` is there: checked above
             let r = try await reconcile { m, a in try await vault.store(self.profile, m, a) }
             await gate.unlock()
             return r

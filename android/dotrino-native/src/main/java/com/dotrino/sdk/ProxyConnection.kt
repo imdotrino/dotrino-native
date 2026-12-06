@@ -417,6 +417,15 @@ class ProxyConnection(
         turn?.stop()
         turn = ProfileTransport.Turn(source, turnScope, onWarn).also { it.start(d) }
     }
+    /**
+     * THE PROFILE'S TURN, the short way: a [ProfileTransport.VaultSource] over this same connection
+     * (identify it first). False if this phone is not paired with a vault: no TURN, direct only.
+     */
+    fun enableTurn(profile: Profile, onWarn: (String, Throwable?) -> Unit = { _, _ -> }): Boolean {
+        val vault = profile.vaultClient(this, "turn") ?: return false
+        enableTurn(ProfileTransport.VaultSource(vault, who = profile.vault?.deviceId ?: "device"), onWarn)
+        return true
+    }
     private val turnScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     @Volatile private var turn: ProfileTransport.Turn? = null
 

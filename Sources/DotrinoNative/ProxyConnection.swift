@@ -497,6 +497,15 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         t.start(d)
     }
 
+    /// THE PROFILE'S TURN, the short way: a `ProfileTransport.VaultSource` over this same connection
+    /// (identify it first). False if this phone is not paired with a vault: no TURN, direct only.
+    @discardableResult
+    public func enableTurn(profile: Profile, onWarn: @escaping (String, Error?) -> Void = { _, _ in }) -> Bool {
+        guard let vault = profile.vaultClient(self, id: "turn") else { return false }
+        enableTurn(ProfileTransport.VaultSource(vault: vault, who: profile.vault?.deviceId ?? "device"), onWarn: onWarn)
+        return true
+    }
+
     private func onHello(_ from: String, _ msg: JSON) {
         guard let pk = msg["publickey"]?.string, !pk.isEmpty else { return }
         let (ok, answer): (Bool, Bool) = lock.withLock {

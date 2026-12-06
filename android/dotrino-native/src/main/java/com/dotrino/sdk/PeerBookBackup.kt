@@ -42,8 +42,7 @@ class PeerBookBackup(private val profile: Profile, private val book: PeerBook) {
         try {
             conn.connect()
             runCatching { conn.identifyAs(profile.publickey) { profile.signData(it) } }
-            val account = Account(id = "peers", name = "", profileId = profile.profileId, vault = link.master, proxy = link.proxy, cert = link.cert, deviceId = link.deviceId)
-            val vault = VaultClient(account, profile.deviceKeys, conn, knownActa = { profile.acta })
+            val vault = profile.vaultClient(conn, "peers")!!   // `link` is there: checked above
             return reconcile { method, args -> vault.store(profile, method, args) }
         } finally { conn.close() }
     }

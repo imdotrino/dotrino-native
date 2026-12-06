@@ -389,3 +389,13 @@ public final class VaultClient: @unchecked Sendable {
         return (nil, nil)
     }
 }
+
+extension Profile {
+    /// A client for this profile's vault over `conn` (already identified), or nil if this phone is not
+    /// paired. `id` names the account in logs. The same one the backups and the profile's TURN use.
+    public func vaultClient(_ conn: ProxyConnection, id: String = "app") -> VaultClient? {
+        guard let link = vault else { return nil }
+        let account = Account(id: id, name: "", profileId: profileId, vault: link.master, proxy: link.proxy, cert: link.cert, deviceId: link.deviceId)
+        return VaultClient(account: account, keys: deviceKeys, conn: conn, knownActa: { [self] in self.record })
+    }
+}

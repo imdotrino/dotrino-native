@@ -164,6 +164,16 @@ class Profile private constructor(
     internal val deviceKeys: DeviceKeys get() = keys
 
     /**
+     * A client for this profile's vault over [conn] (already identified), or null if this phone is
+     * not paired. [id] names the account in logs. The same one the backups and the profile's TURN use.
+     */
+    fun vaultClient(conn: ProxyConnection, id: String = "app"): VaultClient? {
+        val link = vault ?: return null
+        val account = Account(id = id, name = "", profileId = profileId, vault = link.master, proxy = link.proxy, cert = link.cert, deviceId = link.deviceId)
+        return VaultClient(account, deviceKeys, conn, knownActa = { acta })
+    }
+
+    /**
      * `myContentKey` of the identity: the NEWEST generation of the profile's content key that
      * is wrapped to me, from the acta's keyring. Null = this device does not hold it (yet).
      */
