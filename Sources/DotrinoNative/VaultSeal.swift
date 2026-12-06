@@ -66,20 +66,25 @@ public enum VaultSeal {
         }
     }
 
-    /// Sends [payload] sealed to every vault of [acta], routed to [dest]. Returns how many
-    /// envelopes went; 0 = it went in the clear (migration, said through [onWarn]).
+    /// Sends [payload] sealed to every vault of [acta]: EACH envelope to THAT vault's key. Returns
+    /// how many envelopes went; 0 = it went in the clear to [dest] (migration, said through [onWarn]).
+    ///
+    /// Not all of them to [dest] (the vault that issued the paper): with several vaults in the
+    /// account, the envelopes of the others went to that one's address too, so when it was off —
+    /// or asleep, like the one in the cloud — nobody answered, with the others on («the vault did
+    /// not reply», Seyacat's tablet, 2026-12-05). The owner's rule: whichever vault is on answers.
     @discardableResult
     public static func send(_ conn: ProxyConnection, dest: String, acta: JSON?, payload: JSON,
                             onWarn: (String) -> Void = { _ in }, now: Int64 = nowMs()) async throws -> Int {
         let keys = vaultKeys(acta)
-        var encPubs: [String] = []
+        var sealed: [(key: String, encPub: String)] = []
         var lastCode = keys.isEmpty ? "no-vault-key" : "no-encpub"
         for k in keys {
-            do { encPubs.append(try await conn.encPubOf(k)) } catch let e as ProxyError { lastCode = e.code } catch {}
+            do { let e = try await conn.encPubOf(k); sealed.append((k, e)) } catch let e as ProxyError { lastCode = e.code } catch {}
         }
-        if !encPubs.isEmpty {
-            for e in encPubs { try conn.sendByPubkey(dest, try seal(payload, to: e)) }
-            return encPubs.count
+        if !sealed.isEmpty {
+            for s in sealed { try conn.sendByPubkey(s.key, try seal(payload, to: s.encPub)) }
+            return sealed.count
         }
         guard plainAllowed(now) else {
             throw VaultError("cannot seal the request to the vault (\(lastCode)): update the vault", code: "vault-unsealable")

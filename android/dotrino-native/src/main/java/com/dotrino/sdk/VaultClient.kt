@@ -130,6 +130,8 @@ class VaultClient(
     account: Account,
     private val keys: DeviceKeys,
     private val conn: ProxyConnection,
+    /** The record this phone already holds: the vaults to seal to come from the newer of it and the proxy's. */
+    private val knownActa: () -> JsonObject? = { null },
     /** Called with the renewed account so the caller persists the new paper. */
     private val onRenewed: (Account) -> Unit = {},
 ) {
@@ -177,7 +179,10 @@ class VaultClient(
             }
         }
         try {
-            val record = VaultSeal.accountRecord(conn, a.profileId ?: a.vault)
+            // The newer of the record this phone holds and the one the proxy keeps (verified): with
+            // only the proxy's, an empty cache left nobody to seal to and the request went in the
+            // clear to a single vault (Seyacat's tablet, 2026-12-05).
+            val record = VaultSeal.newest(knownActa(), VaultSeal.accountRecord(conn, a.profileId ?: a.vault))
             VaultSeal.send(conn, a.vault, record, buildJsonObject {
                 put("type", sendType); put("data", signed)
                 put("signature", keys.sign(Canonical.stringify(signed))); put("cert", a.cert)

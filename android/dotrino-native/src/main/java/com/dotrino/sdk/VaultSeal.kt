@@ -79,19 +79,24 @@ object VaultSeal {
     }
 
     /**
-     * Sends [payload] sealed to every vault of [acta], routed to [dest]. Returns how many
-     * envelopes went; 0 = in the clear (migration, said through [onWarn]).
+     * Sends [payload] sealed to every vault of [acta]: EACH envelope to THAT vault's key. Returns
+     * how many envelopes went; 0 = in the clear to [dest] (migration, said through [onWarn]).
+     *
+     * Not all of them to [dest] (the vault that issued the paper): with several vaults in the
+     * account, the envelopes of the others went to that one's address too, so when it was off —
+     * or asleep, like the one in the cloud — nobody answered, with the others on («the vault did
+     * not reply», Seyacat's tablet, 2026-12-05). The owner's rule: whichever vault is on answers.
      */
     suspend fun send(conn: ProxyConnection, dest: String, acta: JsonObject?, payload: JsonObject,
                      onWarn: (String) -> Unit = {}, now: Long = System.currentTimeMillis()): Int {
         val keys = vaultKeys(acta)
         var lastCode = if (keys.isEmpty()) "no-vault-key" else "no-encpub"
-        val encPubs = keys.mapNotNull { k ->
-            try { conn.encPubOf(k) } catch (e: ProxyConnection.ProxyError) { lastCode = e.code; null }
+        val sealed = keys.mapNotNull { k ->
+            try { k to conn.encPubOf(k) } catch (e: ProxyConnection.ProxyError) { lastCode = e.code; null }
         }
-        if (encPubs.isNotEmpty()) {
-            encPubs.forEach { conn.sendByPubkey(dest, seal(payload, it)) }
-            return encPubs.size
+        if (sealed.isNotEmpty()) {
+            sealed.forEach { (k, encPub) -> conn.sendByPubkey(k, seal(payload, encPub)) }
+            return sealed.size
         }
         if (!plainAllowed(now)) throw VaultError("cannot seal the request to the vault ($lastCode): update the vault", "vault-unsealable")
         val type = (payload["type"] as? JsonPrimitive)?.content ?: ""

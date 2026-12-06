@@ -143,9 +143,13 @@ public final class VaultClient: @unchecked Sendable {
 
     public var account: Account { stateLock.lock(); defer { stateLock.unlock() }; return _account }
 
+    /// The record this phone already holds: the vaults to seal to come from the newer of it and the proxy's.
+    private let knownActa: () -> JSON?
+
     /// [onRenewed] is called with the renewed account so the caller persists the new paper.
-    public init(account: Account, keys: DeviceKeys, conn: ProxyConnection, onRenewed: @escaping (Account) -> Void = { _ in }) {
-        _account = account; self.keys = keys; self.conn = conn; self.onRenewed = onRenewed
+    public init(account: Account, keys: DeviceKeys, conn: ProxyConnection, knownActa: @escaping () -> JSON? = { nil },
+                onRenewed: @escaping (Account) -> Void = { _ in }) {
+        _account = account; self.keys = keys; self.conn = conn; self.onRenewed = onRenewed; self.knownActa = knownActa
     }
 
     private func rpc(_ sendType: String, _ okType: String, _ data: [String: JSON], timeout: TimeInterval = 15) async throws -> JSON {
@@ -195,7 +199,12 @@ public final class VaultClient: @unchecked Sendable {
             }
         }
         defer { off() }
-        let record = try await VaultSeal.accountRecord(conn, profileId: a.profileId ?? a.vault)
+        // The newer of the record this phone holds and the one the proxy keeps (verified): with only
+        // the proxy's, an empty cache left nobody to seal to and the request went in the clear to a
+        // single vault (Seyacat's tablet, 2026-12-05).
+        var record = knownActa()
+        if let kept = try await VaultSeal.accountRecord(conn, profileId: a.profileId ?? a.vault),
+           (kept["seq"]?.int ?? 0) > (record?["seq"]?.int ?? 0) { record = kept }
         try await VaultSeal.send(conn, dest: a.vault, acta: record,
                                  payload: ["type": .string(sendType), "data": signed,
                                            "signature": .string(keys.sign(Canonical.stringify(signed))), "cert": a.cert],

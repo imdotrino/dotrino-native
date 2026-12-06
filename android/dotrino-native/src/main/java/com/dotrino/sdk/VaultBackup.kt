@@ -67,7 +67,7 @@ class VaultBackup(
             conn.connect()
             runCatching { conn.identifyAs(profile.publickey) { profile.signData(it) } }
             val account = Account(id = "backup", name = "", profileId = profile.profileId, vault = link.master, proxy = link.proxy, cert = link.cert, deviceId = link.deviceId)
-            val vault = VaultClient(account, profile.deviceKeys, conn)
+            val vault = VaultClient(account, profile.deviceKeys, conn, knownActa = { profile.acta })
             reconcile { method, args -> vault.store(profile, method, args) }
         } finally { conn.close() }
     }
