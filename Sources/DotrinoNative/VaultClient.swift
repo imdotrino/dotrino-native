@@ -177,12 +177,29 @@ public final class VaultClient: @unchecked Sendable {
         let signed = JSON.object(d)
         let answer = OneShot<JSON>()
         let onWarn = self.onWarn
+        // A BIG ANSWER COMES IN PARTS (`sendSealedTo` splits what passes 512 K, each part sealed on
+        // its own): rejoined here. Until 0.54.1 a part had no `type`, was dropped, and the call
+        // ended in «the vault did not reply» with the vault up (Seyacat's tablet, 2026-12-05).
+        let parts = MessageParts()
         let off = conn.onMessage { m in
             var p = m.payload
             let sealed = VaultSeal.isSealed(p)
             if sealed {
                 guard let opened = replyKey.open(p) else { return }   // sealed to someone else
                 p = opened
+                if MessageParts.isPart(p) {
+                    do {
+                        guard let whole = try parts.add(sender: m.from ?? "?", json: p) else { return }   // more to come
+                        guard whole.object != nil else {
+                            answer.finish(.failure(VaultError("the vault's answer in parts is not an object", code: "bad-part"))); return
+                        }
+                        p = whole
+                    } catch let e as MessageParts.PartError {
+                        answer.finish(.failure(VaultError("the vault's answer came in parts that did not join: \(e.description)", code: e.code))); return
+                    } catch {
+                        answer.finish(.failure(VaultError("the vault's answer came in parts that did not join: \(error)", code: "bad-part"))); return
+                    }
+                }
             }
             switch p["type"]?.string {
             case okType:

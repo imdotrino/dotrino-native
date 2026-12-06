@@ -28,7 +28,8 @@ const port = await proxy.start(0)
 const proxyUrl = `ws://${process.env.E2E_HOST || '127.0.0.1'}:${port}`
 
 const { startVault } = await import(path.join(root, 'dotrino-vault/src/vault.js'))
-const { openThreadStore } = await import(path.join(root, 'dotrino-vault/src/threadStore.js'))
+const { openThreadStore } = await import(path.join(root, 'dotrino-vault/lib/src/core/threadStore.js'))
+const { nodeDisk } = await import(path.join(root, 'dotrino-vault/src/disk.js'))
 const { parseInvite } = await import(path.join(root, 'dotrino-vault/lib/src/invite.js'))
 const idv = path.join(root, 'dotrino-identity/vault')
 const { makeDeviceKey, makeDeviceEncKey } = await import(path.join(idv, 'capabilities.js'))
@@ -37,14 +38,18 @@ const { enrollDevice } = await import(path.join(idv, 'remote.js'))
 // Lo que la PWA ya había guardado en la bóveda: un contacto con un mensaje (y uno que el
 // teléfono va a borrar), y un hilo de otra app.
 const contact = JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'WEBCONTACTx', y: 'WEBCONTACTy' })
+const bigContact = JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'BIGCONTACTx', y: 'BIGCONTACTy' })
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'native-store-'))
-openThreadStore(dir).methods.importThreads({
+openThreadStore(nodeDisk(dir)).methods.importThreads({
   threads: {
     [contact]: [
       { id: 'w1', ts: 1000, dir: 'in', text: 'desde la web ñ' },
       { id: 'w2', ts: 1001, dir: 'in', text: 'este se borra en el teléfono' },
     ],
     'padel.results': [{ id: 'p1', ts: 5, doc: { a: 1 } }],
+    // E2E_BIG: un hilo de ~2 MB, para que la respuesta de la bóveda salga EN PARTES (más de 512 K):
+    // lo que el teléfono no rearmaba (cancionero de Seyacat, 2026-12-05).
+    ...(process.env.E2E_BIG ? { [bigContact]: Array.from({ length: 400 }, (_, i) => ({ id: `b${i}`, ts: 3000 + i, dir: 'in', text: 'ñ'.repeat(2500) + i })) } : {}),
   },
   tombs: {},
   mode: 'merge',
@@ -65,6 +70,7 @@ await vault.setCaps(dev.publickey, ['sign', 'store', 'read'])
 const acta = (await vault.identity.profileActa()).acta
 
 fs.writeFileSync(out, JSON.stringify({
+  ...(process.env.E2E_BIG ? { big: bigContact } : {}),
   proxyUrl, vault: enrolled.master, cert: enrolled.cert, deviceId: enrolled.deviceId,
   privateJwk: dev.privateJwk, encPrivateJwk: enc.encPrivateJwk, publickey: dev.publickey, acta, contact,
 }))
@@ -72,7 +78,7 @@ console.log('ready', out)
 
 // Lo que el teléfono sube tiene que acabar en el disco de la bóveda.
 const tick = setInterval(() => {
-  const t = openThreadStore(dir).methods.exportThreads().threads
+  const t = openThreadStore(nodeDisk(dir)).methods.exportThreads().threads
   const th = t[contact] || []
   if (th.some((e) => e.id === 'n1') && !th.some((e) => e.id === 'w2')) {
     fs.writeFileSync(out + '.pushed', JSON.stringify({ contact: th, padel: t['padel.results'] || [] }))

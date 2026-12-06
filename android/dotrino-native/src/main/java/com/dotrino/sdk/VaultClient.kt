@@ -160,9 +160,20 @@ class VaultClient(
         // `machine`: where this phone runs, so the vault shows it in its device list (vaultd ≥ 0.155.0).
         val signed = JsonObject(data + mapOf("rek" to JsonPrimitive(replyKey.encPub), "publickey" to JsonPrimitive(keys.publickey), "ts" to JsonPrimitive(System.currentTimeMillis())) + (Machine.current?.let { mapOf("machine" to it) } ?: emptyMap()))
         val answer = CompletableDeferred<JsonObject>()
+        // A BIG ANSWER COMES IN PARTS (`sendSealedTo` of proxy-client splits what passes 512 K, each
+        // part sealed on its own): they are rejoined here. Before (until 0.54.1) a part opened to
+        // `{ __dotrino_part, d }`, had no `type` and was dropped, and the call ended in «the vault did
+        // not reply» with the vault up: Songbook with 306 songs on Seyacat's tablet, 2026-12-05.
+        val parts = MessageParts()
         val off = conn.onMessage { m ->
             val sealed = VaultSeal.isSealed(m.payload)
-            val p = if (sealed) replyKey.open(m.payload) ?: return@onMessage else m.payload   // sealed to someone else
+            val opened = if (sealed) replyKey.open(m.payload) ?: return@onMessage else m.payload   // sealed to someone else
+            val p = if (sealed && MessageParts.isPart(opened)) {
+                val whole = try { parts.add(m.from ?: "?", opened) } catch (e: MessageParts.PartError) {
+                    answer.completeExceptionally(VaultError("the vault's answer came in parts that did not join: ${e.message}", e.code)); return@onMessage
+                } ?: return@onMessage   // more parts to come
+                whole as? JsonObject ?: run { answer.completeExceptionally(VaultError("the vault's answer in parts is not an object", "bad-part")); return@onMessage }
+            } else opened
             when (p["type"]?.jsonPrimitive?.content) {
                 okType -> {
                     // MIGRATION (expires 2026-12-15): an old vault answers in the clear.
