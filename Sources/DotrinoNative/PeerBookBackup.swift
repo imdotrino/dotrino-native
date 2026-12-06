@@ -32,7 +32,7 @@ public final class PeerBookBackup: @unchecked Sendable {
         try await conn.connect()
         try? await conn.identifyAs(profile.publickey) { try self.profile.signData($0) }
         let account = Account(id: "peers", name: "", profileId: profile.profileId, vault: link.master, proxy: link.proxy, cert: link.cert, deviceId: link.deviceId)
-        let vault = VaultClient(account: account, keys: profile.deviceKeys, conn: conn, knownActa: { profile.record })
+        let vault = VaultClient(account: account, keys: profile.deviceKeys, conn: conn, knownActa: { [profile] in profile.record })
         return try await reconcile { m, a in try await vault.store(self.profile, m, a) }
     }
 
