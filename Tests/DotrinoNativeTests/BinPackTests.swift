@@ -52,6 +52,34 @@ final class BinPackTests: XCTestCase {
         XCTAssertThrowsError(try IdentitySealing(profile: Profile.of(SoftKeys.fresh()), app: "messenger").openBinary(packed))
     }
 
+    /// Cuenta las veces que se pide la llave del perfil (en el messenger es una llamada a la app Identidad).
+    final class CountingKeys: DeviceKeys, @unchecked Sendable {
+        let inner: SoftKeys
+        private let lock = NSLock()
+        private var n = 0
+        var agrees: Int { lock.withLock { n } }
+        init(_ inner: SoftKeys) { self.inner = inner }
+        var publickey: String { inner.publickey }
+        var encPub: String { inner.encPub }
+        func signBytes(_ bytes: Data) throws -> String { try inner.signBytes(bytes) }
+        func agree(_ peer: P256.KeyAgreement.PublicKey) throws -> Data { lock.withLock { n += 1 }; return try inner.agree(peer) }
+    }
+
+    /// Las partes de un archivo comparten `k`: la llave del perfil se pide UNA vez por mensaje, no una por parte.
+    func testTheMessageKeyOpensOncePerMessageNotOncePerPart() throws {
+        let keys = CountingKeys(SoftKeys.fresh())
+        let me = Profile.of(keys)
+        let mine = IdentitySealing(profile: me, app: "messenger")
+        let k = try IdentitySealing(profile: Profile.of(SoftKeys.fresh()), app: "messenger").seal(["cek": .string(Crypto.b64(Crypto.randomBytes(32)))], to: [me.encPub])
+        let cek = try Crypto.fromB64(try XCTUnwrap(mine.open(k).payload["cek"]?.string))
+        let before = keys.agrees
+        for i in 0..<5 {
+            let (iv, ct) = try Crypto.aesGcmSeal(key: cek, plain: BinPack.pack(["i": .int(Int64(i))]))
+            _ = try mine.openBinaryPacked(try BinPack.unpack(BinPack.packSealed(k: k, iv: iv, ct: ct)))
+        }
+        XCTAssertEqual(keys.agrees - before, 1)
+    }
+
     func testPackAndFrameRoundTrip() throws {
         let o: JSON = ["t": "x", "ñ": "✓"]
         let frame = BinPack.encodeFrame(["to": "A"], BinPack.pack(o))

@@ -66,6 +66,25 @@ class BinPackTest {
         Unit
     }
 
+    /** Las partes de un archivo comparten `k`: la llave del perfil se pide UNA vez por mensaje, no una por parte. */
+    @Test fun theMessageKeyOpensOncePerMessageNotOncePerPart() = runBlocking {
+        val inner = TestKeys.fresh()
+        var agrees = 0
+        val counting = object : DeviceKeys by inner {
+            override suspend fun agree(peer: java.security.PublicKey): ByteArray { agrees++; return inner.agree(peer) }
+        }
+        val me = Profile.of(counting)
+        val mine = IdentitySealing(me, "messenger")
+        val k = IdentitySealing(Profile.of(TestKeys.fresh()), "messenger").seal(buildJsonObject { put("cek", Crypto.b64(Crypto.randomBytes(32))) }, listOf(me.encPub))
+        val cek = Crypto.fromB64(mine.open(k).payload.getValue("cek").jsonPrimitive.content)
+        agrees = 0
+        repeat(5) { i ->
+            val (iv, ct) = Crypto.aesGcmSeal(cek, BinPack.pack(buildJsonObject { put("i", i) }))
+            mine.openBinaryPacked(BinPack.unpack(BinPack.packSealed(k, iv, ct)))
+        }
+        assertEquals(1, agrees)
+    }
+
     @Test fun packAndFrameRoundTrip() {
         val o = buildJsonObject { put("t", "x"); put("ñ", "✓") }
         val frame = BinPack.encodeFrame(buildJsonObject { put("to", "A") }, BinPack.pack(o))

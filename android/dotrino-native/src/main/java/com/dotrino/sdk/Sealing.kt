@@ -1,5 +1,6 @@
 package com.dotrino.sdk
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,6 +28,8 @@ class IdentitySealing(private val profile: Profile, val app: String) {
 
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
+        /** Mensajes con la llave abierta guardada: los que pueden estar llegando a la vez, de sobra. */
+        private const val MSG_KEYS_MAX = 64
     }
 
     fun isSealed(m: JsonObject?): Boolean =
@@ -80,10 +83,37 @@ class IdentitySealing(private val profile: Profile, val app: String) {
      * The same, but the package as it came out, with its bytes still apart: a PART of a big
      * message ([MessageParts]) is joined as bytes, not as base64.
      */
+    /**
+     * LA LLAVE DE UN MENSAJE SE ABRE UNA VEZ, no una por parte (`_openMessageKey` de proxy-client).
+     * Todas las partes de un archivo llevan el mismo `k`. Abrirlo pide un ECDH a la llave del
+     * perfil, y en una app que no es Identidad eso es una llamada a la app Identidad
+     * ([RemoteKeys.agree]): un video de 50 MB por el canal directo (48 KiB por parte) eran ~1000
+     * llamadas, y varios a la vez atoraban el messenger. Se guarda la apertura en curso, así que
+     * las partes que llegan a la vez esperan la misma. Una apertura que falla no se guarda.
+     */
+    private val msgKeys = object : LinkedHashMap<String, CompletableDeferred<Opened>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CompletableDeferred<Opened>>?) = size > MSG_KEYS_MAX
+    }
+
+    private suspend fun openMessageKey(k: JsonObject): Opened {
+        val id = k.toString()
+        val (d, mine) = synchronized(msgKeys) {
+            msgKeys[id]?.let { it to false } ?: (CompletableDeferred<Opened>().also { msgKeys[id] = it } to true)
+        }
+        if (mine) {
+            try { d.complete(open(k)) } catch (e: Throwable) {
+                synchronized(msgKeys) { if (msgKeys[id] === d) msgKeys.remove(id) }
+                d.completeExceptionally(e)
+                throw e
+            }
+        }
+        return d.await()
+    }
+
     suspend fun openBinaryPacked(p: BinPack.Packed): Pair<BinPack.Packed, String> {
         if (!BinPack.isBinSealed(p)) throw SealingError("not a binary sealed envelope", "not-sealed")
         val o = p.json as JsonObject
-        val key = open(o["k"] as JsonObject)
+        val key = openMessageKey(o["k"] as JsonObject)
         val cek = (key.payload["cek"] as? JsonPrimitive)?.content ?: throw SealingError("the sealed key of a message has no key inside", "bad-pack")
         val plain = try { Crypto.aesGcmOpen(Crypto.fromB64(cek), p.bytesOf(o["iv"])!!, p.bytesOf(o["ct"])!!) }
             catch (e: Exception) { throw SealingError("the message does not open with its key: ${e.message}", "undecipherable") }

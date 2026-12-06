@@ -64,13 +64,35 @@ public final class IdentitySealing: @unchecked Sendable {
         return Opened(payload: payload, senderEncPub: sender)
     }
 
+    /// LA LLAVE DE UN MENSAJE SE ABRE UNA VEZ, no una por parte (`_openMessageKey` de proxy-client,
+    /// `Sealing.kt`). Todas las partes de un archivo llevan el mismo `k`, y abrirlo es un ECDH con
+    /// la llave del perfil: un video de 50 MB por el canal directo eran ~1000. Lo que falla no se guarda.
+    private var msgKeys: [String: Opened] = [:]
+    private var msgKeyOrder: [String] = []
+    private let msgKeysLock = NSLock()
+    private static let msgKeysMax = 64
+
+    private func openMessageKey(_ k: JSON) throws -> Opened {
+        let id = k.text
+        if let hit = msgKeysLock.withLock({ msgKeys[id] }) { return hit }
+        let opened = try open(k)
+        msgKeysLock.withLock {
+            if msgKeys[id] == nil {
+                msgKeys[id] = opened
+                msgKeyOrder.append(id)
+                if msgKeyOrder.count > Self.msgKeysMax { msgKeys.removeValue(forKey: msgKeyOrder.removeFirst()) }
+            }
+        }
+        return opened
+    }
+
     /// The same, but the package as it came out, with its bytes still apart: a PART of a big
     /// message (`MessageParts`) is joined as bytes, not as base64.
     public func openBinaryPacked(_ p: BinPack.Packed) throws -> (BinPack.Packed, String) {
         guard BinPack.isBinSealed(p), let k = p.json["k"], let iv = p.bytes(of: p.json["iv"]), let ct = p.bytes(of: p.json["ct"]) else {
             throw SealingError(description: "not a binary sealed envelope", code: "not-sealed")
         }
-        let key = try open(k)
+        let key = try openMessageKey(k)
         guard let cek = key.payload["cek"]?.string else { throw SealingError(description: "the sealed key of a message has no key inside", code: "bad-pack") }
         let plain: Data
         do { plain = try Crypto.aesGcmOpen(key: try Crypto.fromB64(cek), iv: iv, ct: ct) }
