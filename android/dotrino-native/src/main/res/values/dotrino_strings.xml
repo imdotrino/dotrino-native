@@ -91,4 +91,10 @@
     <string name="dotrino_friends_nearby_contact">Already a contact</string>
     <string name="dotrino_friends_nearby_no_nick">No nickname</string>
     <string name="dotrino_friends_nearby_lan_only">Without Bluetooth: you only see whoever is on your same network.</string>
+    <string name="dotrino_backup_synced">Backed up in your vault</string>
+    <string name="dotrino_backup_syncing">Syncing with your vault…</string>
+    <string name="dotrino_backup_local">Only on this device</string>
+    <string name="dotrino_backup_error">Could not back up (%1$s)</string>
+    <string name="dotrino_backup_last">Last copy: %1$s</string>
+    <string name="dotrino_backup_sync_now">Sync now</string>
 </resources>

@@ -91,4 +91,10 @@
     <string name="dotrino_friends_nearby_contact">Ya es tu contacto</string>
     <string name="dotrino_friends_nearby_no_nick">Sin apodo</string>
     <string name="dotrino_friends_nearby_lan_only">Sin Bluetooth: solo ves a quien esté en tu misma red.</string>
+    <string name="dotrino_backup_synced">Respaldado en tu bóveda</string>
+    <string name="dotrino_backup_syncing">Sincronizando con tu bóveda…</string>
+    <string name="dotrino_backup_local">Solo en este aparato</string>
+    <string name="dotrino_backup_error">No se pudo respaldar (%1$s)</string>
+    <string name="dotrino_backup_last">Última copia: %1$s</string>
+    <string name="dotrino_backup_sync_now">Sincronizar ahora</string>
 </resources>

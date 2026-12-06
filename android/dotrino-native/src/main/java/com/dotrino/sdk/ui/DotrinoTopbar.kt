@@ -154,9 +154,50 @@ class DotrinoTopbar(
      * this app: the profiles are the phone's (the identity app), and the pages open here with the
      * same identity ([DotrinoWebActivity]). No other Dotrino app is needed (CONVENCIONES §16.2).
      */
+    /**
+     * THE BACKUP AT THE TOP OF THE PROFILE MENU, like the web topbar (0.19.x): whether the data is
+     * backed up in the vault, the error if it failed, and «⟳ Sync now». It reads what the app
+     * registered in [com.dotrino.sdk.DotrinoSync]; with nothing registered it shows nothing.
+     */
+    private fun backupBlock(sheet: DotrinoSheet) {
+        val src = com.dotrino.sdk.DotrinoSync.current() ?: return
+        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(px(4), px(4), px(4), px(8)); tag = "backup" }
+        val line = TextView(activity).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTextColor(color(R.color.dotrino_fg)); tag = "backup-state" }
+        val sub = TextView(activity).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setTextColor(color(R.color.dotrino_muted)) }
+        val btn = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); setTextColor(color(R.color.dotrino_accent))
+            setPadding(0, px(10), 0, px(4)); tag = "backup-sync"
+            setOnClickListener { src.syncNow() }
+        }
+        box.addView(line); box.addView(sub); box.addView(btn)
+        box.addView(android.view.View(activity).apply { setBackgroundColor(color(R.color.dotrino_muted)); alpha = 0.3f },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1)).apply { topMargin = px(8) })
+        sheet.column.addView(box, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fun render() {
+            val st = src.status
+            line.text = when (st.state) {
+                com.dotrino.sdk.DotrinoSync.State.SYNCED -> "● " + activity.getString(R.string.dotrino_backup_synced)
+                com.dotrino.sdk.DotrinoSync.State.SYNCING -> "◌ " + activity.getString(R.string.dotrino_backup_syncing)
+                com.dotrino.sdk.DotrinoSync.State.LOCAL -> "○ " + activity.getString(R.string.dotrino_backup_local)
+                com.dotrino.sdk.DotrinoSync.State.ERROR -> "● " + activity.getString(R.string.dotrino_backup_error, st.error ?: "?")
+            }
+            sub.text = st.lastSyncAt?.let { activity.getString(R.string.dotrino_backup_last,
+                java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(it))) } ?: ""
+            sub.visibility = if (st.lastSyncAt == null) View.GONE else View.VISIBLE
+            // Without a vault there is nothing to sync with: the row is disabled, not hidden.
+            btn.text = "⟳ " + activity.getString(R.string.dotrino_backup_sync_now)
+            val can = st.state != com.dotrino.sdk.DotrinoSync.State.LOCAL && st.state != com.dotrino.sdk.DotrinoSync.State.SYNCING
+            btn.isEnabled = can; btn.alpha = if (can) 1f else 0.45f
+        }
+        render()
+        val off = com.dotrino.sdk.DotrinoSync.onChange { activity.runOnUiThread { render() } }
+        sheet.dialog.setOnDismissListener { off() }
+    }
+
     private fun showProfile() {
         val sheet = DotrinoSheet(activity)
         sheet.heading(activity.getString(R.string.dotrino_profiles))
+        backupBlock(sheet)
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         sheet.column.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val links = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
