@@ -43,6 +43,18 @@ class MessagePartsTest {
         assertEquals("DM", (parts.add("A", bin.last()) as JsonObject)["type"]!!.jsonPrimitive.content)
     }
 
+    @Test fun progressSaysHowManyPartsAreIn() {
+        val parts = MessageParts()
+        val (id, n) = MessageParts.headOf(bin[0].json)!!
+        assertEquals(bin.size, n)
+        assertNull(parts.progress("A", id))
+        parts.add("A", bin[2]); parts.add("A", bin[0])
+        assertEquals(2 to n, parts.progress("A", id))
+        assertNull("another sender's are apart", parts.progress("B", id))
+        for (p in bin) parts.add("A", p)
+        assertNull("once whole, nothing is open", parts.progress("A", id))
+    }
+
     @Test fun aRepeatedPartCountsOnce() {
         val parts = MessageParts()
         assertNull(parts.add("A", bin[0]))
@@ -62,11 +74,13 @@ class MessagePartsTest {
         var t = 0L
         val parts = MessageParts { t }
         val expired = mutableListOf<Int>()
-        parts.onExpire = { _, _, missing -> expired.add(missing) }
+        var who = ""
+        parts.onExpire = { sender, _, _, missing -> expired.add(missing); who = sender }
         parts.add("A", bin[0])
         t += MessageParts.IDLE_MS + 1
         parts.add("A", text[0])
         assertEquals(listOf(3), expired)
+        assertEquals("the sender comes with it, to say whose message was lost", "A", who)
         // What was dropped does not complete with the rest.
         for (i in 1 until bin.size) assertNull(parts.add("A", bin[i]))
     }

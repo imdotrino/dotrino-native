@@ -39,6 +39,8 @@ interface FriendsTransport {
     suspend fun redeemPairingCode(code: String): String
     val isOnline: Boolean
     fun onMessage(l: (SealedSession.Message) -> Unit): () -> Unit
+    /** Each part of a big message as it comes: for «receiving…» ([SealedSession.onIncoming]). */
+    fun onIncoming(l: (SealedSession.Arriving) -> Unit): () -> Unit
     fun onOnline(l: () -> Unit): () -> Unit
     fun onPeerGone(l: (String) -> Unit): () -> Unit
 }
@@ -54,6 +56,7 @@ class SessionTransport(private val s: SealedSession) : FriendsTransport {
     override suspend fun redeemPairingCode(code: String) = s.redeemPairingCode(code)
     override val isOnline get() = s.isOnline
     override fun onMessage(l: (SealedSession.Message) -> Unit) = s.onMessage(l)
+    override fun onIncoming(l: (SealedSession.Arriving) -> Unit) = s.onIncoming(l)
     override fun onOnline(l: () -> Unit) = s.onOnline(l)
     override fun onPeerGone(l: (String) -> Unit) = s.onEvent { e -> if (e is ProxyConnection.Event.PeerGone) l(e.token) }
 }
@@ -433,6 +436,15 @@ class Friends(
         val announced = try { transport.encPubOf(claimed) } catch (e: Exception) { onWarn("could not verify the sender key", e); return null }
         if (!sameKey(announced, m.senderEncPub)) { onWarn("message sealed with a key that is not the sender's — dropped", null); return null }
         return Who(str(contact, "publickey") ?: claimed, contact, m.senderEncPub, claimed)
+    }
+
+    /**
+     * DE QUIÉN ES lo que está llegando en partes ([SealedSession.Arriving]), con la misma prueba que
+     * un mensaje: la llave que selló. `null` si no es de nadie que deba verse (un extraño, un bloqueado).
+     */
+    suspend fun sender(a: SealedSession.Arriving): Who? = withContext(lane) {
+        val who = authenticate(SealedSession.Message(a.fromToken, a.fromPubkey, JsonObject(emptyMap()), a.senderEncPub, false, null)) ?: return@withContext null
+        if (isBlocked(who.pubkey) || (a.fromPubkey?.let { isBlocked(it) } == true)) null else who
     }
 
     /**

@@ -12,6 +12,8 @@ public protocol FriendsTransport: AnyObject {
     func redeemPairingCode(_ code: String) async throws -> String
     var isOnline: Bool { get }
     func onMessage(_ l: @escaping (SealedSession.Message) -> Void) -> () -> Void
+    /// Each part of a big message as it comes: for «receiving…» (`SealedSession.onIncoming`).
+    func onIncoming(_ l: @escaping (SealedSession.Arriving) -> Void) -> () -> Void
     func onOnline(_ l: @escaping () -> Void) -> () -> Void
     func onPeerGone(_ l: @escaping (String) -> Void) -> () -> Void
 }
@@ -423,6 +425,16 @@ public actor Friends {
 
     /// LO QUE LLEGA: autentica, descarta lo de quien bloqueaste y atiende las solicitudes. `nil` si no
     /// hay que mirarlo más; si no, `who` y si era del protocolo de amigos (`handled`).
+    /// DE QUIÉN ES lo que está llegando en partes (`SealedSession.Arriving`), con la misma prueba que
+    /// un mensaje: la llave que selló. nil si no es de nadie que deba verse (un extraño, un bloqueado).
+    public func sender(_ a: SealedSession.Arriving) async -> Who? {
+        ensurePinned()
+        let m = SealedSession.Message(fromToken: a.fromToken, fromPubkey: a.fromPubkey, payload: .object([:]), senderEncPub: a.senderEncPub, queued: false, queuedAt: nil)
+        guard let who = await authenticate(m) else { return nil }
+        if isBlocked(who.pubkey) || (a.fromPubkey.map { isBlocked($0) } ?? false) { return nil }
+        return who
+    }
+
     public func receive(_ m: SealedSession.Message) async -> Received? {
         guard let type = m.payload["type"]?.string else { return nil }
         ensurePinned()   // un fijo tiene que ser amigo ANTES de juzgar su primer mensaje

@@ -32,6 +32,19 @@ final class MessagePartsTests: XCTestCase {
         XCTAssertEqual(whole?.text, v["textMsg"]?.text)
     }
 
+    func testProgressSaysHowManyPartsAreIn() throws {
+        let parts = MessageParts()
+        let (id, n) = try XCTUnwrap(MessageParts.head(of: bin[0].json))
+        XCTAssertEqual(n, bin.count)
+        XCTAssertNil(parts.progress(sender: "A", id: id))
+        _ = try parts.add(sender: "A", packed: bin[2]); _ = try parts.add(sender: "A", packed: bin[0])
+        XCTAssertEqual(parts.progress(sender: "A", id: id)?.got, 2)
+        XCTAssertEqual(parts.progress(sender: "A", id: id)?.of, n)
+        XCTAssertNil(parts.progress(sender: "B", id: id), "another sender's are apart")
+        for p in bin { _ = try parts.add(sender: "A", packed: p) }
+        XCTAssertNil(parts.progress(sender: "A", id: id), "once whole, nothing is open")
+    }
+
     func testPartsAreGroupedByWhoSealedThem() throws {
         let parts = MessageParts()
         for i in 0..<(bin.count - 1) { _ = try parts.add(sender: "A", packed: bin[i]) }
@@ -59,7 +72,7 @@ final class MessagePartsTests: XCTestCase {
         var t = Date(timeIntervalSince1970: 0)
         let parts = MessageParts(now: { t })
         var expired: [Int] = []
-        parts.onExpire = { _, _, missing in expired.append(missing) }
+        parts.onExpire = { _, _, _, missing in expired.append(missing) }
         _ = try parts.add(sender: "A", packed: bin[0])
         t = t.addingTimeInterval(MessageParts.idle + 1)
         _ = try parts.add(sender: "A", json: text[0])

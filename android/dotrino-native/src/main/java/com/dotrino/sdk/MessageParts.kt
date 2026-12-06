@@ -29,7 +29,11 @@ class MessageParts(private val now: () -> Long = System::currentTimeMillis) {
     private var pending = 0L
 
     /** A message that stopped getting parts for [IDLE_MS]: dropped, and said. */
-    var onExpire: (id: String, parts: Int, missing: Int) -> Unit = { _, _, _ -> }
+    var onExpire: (sender: String, id: String, parts: Int, missing: Int) -> Unit = { _, _, _, _ -> }
+
+    /** How many parts of a message being rejoined are in (to show «receiving…»); null if none is open with that id. */
+    @Synchronized
+    fun progress(sender: String, id: String): Pair<Int, Int>? = open["$sender|$id"]?.let { it.count to it.n }
 
     /** A part of a message of BYTES (its package, opened): the whole message resolved (bytes as base64) once the last part is in; null until then. */
     fun add(sender: String, packed: BinPack.Packed): JsonElement? {
@@ -87,7 +91,7 @@ class MessageParts(private val now: () -> Long = System::currentTimeMillis) {
         for ((key, a) in open.entries.toList()) {
             if (t - a.touched > IDLE_MS) {
                 drop(key)
-                onExpire(key.substringAfterLast('|'), a.n, a.n - a.count)
+                onExpire(key.substringBeforeLast('|'), key.substringAfterLast('|'), a.n, a.n - a.count)
             }
         }
     }
@@ -104,5 +108,13 @@ class MessageParts(private val now: () -> Long = System::currentTimeMillis) {
         const val IDLE_MS = 5 * 60 * 1000L
 
         fun isPart(p: JsonElement?): Boolean = (p as? JsonObject)?.get(TAG) is JsonObject
+
+        /** The id and count of a part (from its head), or null if it has none. */
+        fun headOf(p: JsonElement?): Pair<String, Int>? {
+            val h = (p as? JsonObject)?.get(TAG) as? JsonObject ?: return null
+            val id = (h["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+            val n = (h["n"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return null
+            return id to n
+        }
     }
 }

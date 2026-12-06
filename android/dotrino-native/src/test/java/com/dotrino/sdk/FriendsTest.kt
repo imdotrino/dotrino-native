@@ -90,6 +90,7 @@ class FriendsTest {
             override suspend fun redeemPairingCode(code: String) = codes.remove(code) ?: throw ProxyConnection.ProxyError("bad code", "pair-invalid")
             override val isOnline = true
             override fun onMessage(l: (SealedSession.Message) -> Unit): () -> Unit { listeners.add(l); return { listeners.remove(l) } }
+            override fun onIncoming(l: (SealedSession.Arriving) -> Unit): () -> Unit = { }
             override fun onOnline(l: () -> Unit): () -> Unit = {}
             override fun onPeerGone(l: (String) -> Unit): () -> Unit = {}
         }

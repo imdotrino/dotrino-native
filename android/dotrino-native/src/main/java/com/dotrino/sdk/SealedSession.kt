@@ -59,6 +59,22 @@ class SealedSession(
         val queuedAt: Long?,
     )
 
+    /**
+     * A big message on its way, in parts (`incoming` of proxy-client): [got] of [of] parts.
+     * [done] just before its [Message]; [failed] if it stopped halfway or a part was bad. Who it
+     * is from is as trustworthy as a [Message]'s: check [senderEncPub] (`Friends.sender`).
+     */
+    data class Arriving(
+        val fromToken: String?,
+        val fromPubkey: String?,
+        val senderEncPub: String,
+        val id: String,
+        val got: Int,
+        val of: Int,
+        val done: Boolean = false,
+        val failed: Boolean = false,
+    )
+
     /** `connecting` | `online` | `offline` | `closed`; [url] is the proxy in use. */
     data class Status(val state: String, val url: String, val reason: String? = null)
 
@@ -127,6 +143,40 @@ class SealedSession(
     }
 
     fun onMessage(l: (Message) -> Unit): () -> Unit { messageListeners.add(l); return { messageListeners.remove(l) } }
+
+    private val arrivingListeners = CopyOnWriteArrayList<(Arriving) -> Unit>()
+    /** Each part of a big message as it comes ([Arriving]): for «receiving…» in a chat. */
+    fun onIncoming(l: (Arriving) -> Unit): () -> Unit { arrivingListeners.add(l); return { arrivingListeners.remove(l) } }
+    /** Who sent the parts still open (to say so if they expire). */
+    private val arrivingFrom = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>>()
+    private fun arriving(a: Arriving) = arrivingListeners.forEach { runCatching { it(a) } }
+
+    init {
+        // One that stopped halfway is SAID: the whole message is lost with it.
+        parts.onExpire = { sender, id, n, missing ->
+            arrivingFrom.remove("$sender|$id")?.let { (token, pub) -> arriving(Arriving(token, pub, sender, id, n - missing, n, failed = true)) }
+            onWarn("a message in parts stopped halfway ($missing of $n missing)", null)
+        }
+    }
+
+    /** A part: rejoined, and said how far it got. The whole message once the last one is in; null until then. */
+    private fun part(c: ProxyConnection, inc: ProxyConnection.Incoming, sender: String, head: JsonElement?, add: () -> JsonElement?): JsonElement? {
+        val (id, n) = MessageParts.headOf(head) ?: return add()
+        val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
+        val key = "$sender|$id"
+        val whole = try { add() } catch (e: MessageParts.PartError) {
+            if (arrivingFrom.remove(key) != null) arriving(Arriving(inc.from, claimed, sender, id, 0, n, failed = true))
+            throw e
+        }
+        if (whole != null) {
+            arrivingFrom.remove(key)
+            arriving(Arriving(inc.from, claimed, sender, id, n, n, done = true))
+            return whole
+        }
+        arrivingFrom[key] = inc.from to claimed
+        parts.progress(sender, id)?.let { (got, of) -> arriving(Arriving(inc.from, claimed, sender, id, got, of)) }
+        return null
+    }
     fun onStatus(l: (Status) -> Unit): () -> Unit { statusListeners.add(l); return { statusListeners.remove(l) } }
     fun onEvent(l: (ProxyConnection.Event) -> Unit): () -> Unit { eventListeners.add(l); return { eventListeners.remove(l) } }
     /** Every time the session is (again) online and identified: re-greet, flush an outbox… */
@@ -229,13 +279,13 @@ class SealedSession(
             val (inner, sender) = try { sealing.openBinaryPacked(bin) } catch (e: Exception) { return }
             payload = if (MessageParts.isPart(inner.json)) {
                 // A part of a big message (`parts.js`): grouped by the key that sealed it.
-                try { parts.add(sender, inner) ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
+                try { part(c, inc, sender, inner.json) { parts.add(sender, inner) } ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
             } else inner.resolved()
             senderEncPub = sender
         } else {
             val opened = try { sealing.open(inc.payload) } catch (e: Exception) { return }
             payload = if (MessageParts.isPart(opened.payload)) {
-                try { parts.add(opened.senderEncPub, opened.payload) ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
+                try { part(c, inc, opened.senderEncPub, opened.payload) { parts.add(opened.senderEncPub, opened.payload) } ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
             } else opened.payload
             senderEncPub = opened.senderEncPub
         }

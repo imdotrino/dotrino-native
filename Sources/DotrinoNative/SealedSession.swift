@@ -30,6 +30,24 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
     }
 
+    /// A big message on its way, in parts (`incoming` of proxy-client): `got` of `of` parts.
+    /// `done` just before its `Message`; `failed` if it stopped halfway or a part was bad. Who it
+    /// is from is as trustworthy as a `Message`'s: check `senderEncPub` (`Friends.sender`).
+    public struct Arriving: Sendable {
+        public let fromToken: String?
+        public let fromPubkey: String?
+        public let senderEncPub: String
+        public let id: String
+        public let got: Int
+        public let of: Int
+        public let done: Bool
+        public let failed: Bool
+        public init(fromToken: String?, fromPubkey: String?, senderEncPub: String, id: String, got: Int, of: Int, done: Bool = false, failed: Bool = false) {
+            self.fromToken = fromToken; self.fromPubkey = fromPubkey; self.senderEncPub = senderEncPub
+            self.id = id; self.got = got; self.of = of; self.done = done; self.failed = failed
+        }
+    }
+
     /// `connecting` | `online` | `offline` | `closed`.
     public struct Status: Sendable, Equatable {
         public let state: String
@@ -49,6 +67,9 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     private var loop: Task<Void, Never>?
     private var urlIndex = 0
     private var messageListeners: [UUID: (Message) -> Void] = [:]
+    private var arrivingListeners: [UUID: (Arriving) -> Void] = [:]
+    /// Who sent the parts still open (to say so if they expire).
+    private var arrivingFrom: [String: (String?, String?)] = [:]
     private var statusListeners: [UUID: (Status) -> Void] = [:]
     private var eventListeners: [UUID: (ProxyConnection.Event) -> Void] = [:]
     private var onlineListeners: [UUID: () -> Void] = [:]
@@ -117,6 +138,14 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         sealing = IdentitySealing(profile: profile, app: app)
         self.app = app
         status = Status(state: "connecting", url: urls[0], reason: nil)
+        // One that stopped halfway is SAID: the whole message is lost with it.
+        parts.onExpire = { [weak self] sender, id, n, missing in
+            guard let self else { return }
+            if let (token, pub) = self.lock.withLock({ self.arrivingFrom.removeValue(forKey: "\(sender)|\(id)") }) {
+                self.arriving(Arriving(fromToken: token, fromPubkey: pub, senderEncPub: sender, id: id, got: n - missing, of: n, failed: true))
+            }
+            self.onWarn("a message in parts stopped halfway (\(missing) of \(n) missing)", nil)
+        }
     }
 
     private func add<T>(_ l: T, _ path: ReferenceWritableKeyPath<SealedSession, [UUID: T]>) -> () -> Void {
@@ -125,6 +154,33 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         return { [weak self] in self?.lock.withLock { self?[keyPath: path][key] = nil } }
     }
     public func onMessage(_ l: @escaping (Message) -> Void) -> () -> Void { add(l, \.messageListeners) }
+    /// Each part of a big message as it comes (`Arriving`): for «receiving…» in a chat.
+    public func onIncoming(_ l: @escaping (Arriving) -> Void) -> () -> Void { add(l, \.arrivingListeners) }
+    private func arriving(_ a: Arriving) { lock.withLock { Array(arrivingListeners.values) }.forEach { $0(a) } }
+
+    /// A part: rejoined, and said how far it got. The whole message once the last one is in; nil until then.
+    private func part(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, sender: String, head: JSON, _ add: () throws -> JSON?) throws -> JSON? {
+        guard let (id, n) = MessageParts.head(of: head) else { return try add() }
+        let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
+        let key = "\(sender)|\(id)"
+        let whole: JSON?
+        do { whole = try add() } catch {
+            if lock.withLock({ arrivingFrom.removeValue(forKey: key) }) != nil {
+                arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: 0, of: n, failed: true))
+            }
+            throw error
+        }
+        if let whole {
+            lock.withLock { _ = arrivingFrom.removeValue(forKey: key) }
+            arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: n, of: n, done: true))
+            return whole
+        }
+        lock.withLock { arrivingFrom[key] = (inc.from, claimed) }
+        if let p = parts.progress(sender: sender, id: id) {
+            arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: p.got, of: p.of))
+        }
+        return nil
+    }
     public func onStatus(_ l: @escaping (Status) -> Void) -> () -> Void { add(l, \.statusListeners) }
     public func onEvent(_ l: @escaping (ProxyConnection.Event) -> Void) -> () -> Void { add(l, \.eventListeners) }
     /// Every time the session is (again) online and identified.
@@ -243,14 +299,14 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
             guard let (inner, sender) = try? sealing.openBinaryPacked(bin) else { return }
             if MessageParts.isPart(inner.json) {
                 // A part of a big message (`parts.js`): grouped by the key that sealed it.
-                do { guard let whole = try parts.add(sender: sender, packed: inner) else { return }; payload = whole }
+                do { guard let whole = try part(c, inc, sender: sender, head: inner.json, { try parts.add(sender: sender, packed: inner) }) else { return }; payload = whole }
                 catch { onWarn("dropped a bad part of a message", error); return }
             } else { payload = inner.resolved() }
             senderEncPub = sender
         } else {
             guard let opened = try? sealing.open(inc.payload) else { return }
             if MessageParts.isPart(opened.payload) {
-                do { guard let whole = try parts.add(sender: opened.senderEncPub, json: opened.payload) else { return }; payload = whole }
+                do { guard let whole = try part(c, inc, sender: opened.senderEncPub, head: opened.payload, { try parts.add(sender: opened.senderEncPub, json: opened.payload) }) else { return }; payload = whole }
                 catch { onWarn("dropped a bad part of a message", error); return }
             } else { payload = opened.payload }
             senderEncPub = opened.senderEncPub

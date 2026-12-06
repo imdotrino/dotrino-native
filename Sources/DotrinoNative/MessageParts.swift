@@ -33,7 +33,18 @@ public final class MessageParts: @unchecked Sendable {
     private var pending = 0
     private let now: () -> Date
     /// A message that stopped getting parts for `idle`: dropped, and said.
-    public var onExpire: (_ id: String, _ parts: Int, _ missing: Int) -> Void = { _, _, _ in }
+    public var onExpire: (_ sender: String, _ id: String, _ parts: Int, _ missing: Int) -> Void = { _, _, _, _ in }
+
+    /// How many parts of a message being rejoined are in (to show «receiving…»); nil if none is open with that id.
+    public func progress(sender: String, id: String) -> (got: Int, of: Int)? {
+        lock.withLock { open["\(sender)|\(id)"].map { ($0.count, $0.n) } }
+    }
+
+    /// The id and count of a part (from its head), or nil if it has none.
+    public static func head(of p: JSON) -> (id: String, n: Int)? {
+        guard let h = p[tag], let id = h["id"]?.string, let n = h["n"]?.int.map(Int.init) else { return nil }
+        return (id, n)
+    }
 
     public init(now: @escaping () -> Date = Date.init) { self.now = now }
 
@@ -94,7 +105,8 @@ public final class MessageParts: @unchecked Sendable {
         let t = now()
         for (key, a) in open where t.timeIntervalSince(a.touched) > Self.idle {
             drop(key)
-            onExpire(String(key.split(separator: "|").last ?? ""), a.n, a.n - a.count)
+            let cut = key.lastIndex(of: "|") ?? key.endIndex
+            onExpire(String(key[..<cut]), cut < key.endIndex ? String(key[key.index(after: cut)...]) : "", a.n, a.n - a.count)
         }
     }
 
