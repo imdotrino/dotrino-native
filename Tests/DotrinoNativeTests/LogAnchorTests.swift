@@ -17,16 +17,21 @@ final class LogAnchorTests: XCTestCase {
         XCTAssertFalse(LogAnchor.Verdict.advanced.isAlarm)
     }
 
-    func testTheAnchorIsReadFromTheNoticesAndTheNewestWins() throws {
+    func testEachVaultIsComparedOnlyWithItself() throws {
+        // Two vaults of the same account, each with its own count: B's 7 is not a cut of A's 9.
         let body = try JSON.parse("""
         {"notices":[
           {"id":"u","ev":"updated","version":"0.1.0","from":"0.0.9","ts":1},
-          {"id":"x","ev":"log-anchor","logSeq":7,"head":"\(a)","ts":2,"tsa":{"signature":"s"}},
-          {"id":"y","ev":"log-anchor","logSeq":9,"head":"\(b)","ts":3,"tsa":{"signature":"s"}}
+          {"id":"x","ev":"log-anchor","vault":"AAAA-AAAA","logSeq":5,"head":"\(a)","ts":2,"tsa":{"signature":"s"}},
+          {"id":"y","ev":"log-anchor","vault":"AAAA-AAAA","logSeq":9,"head":"\(b)","ts":3,"tsa":{"signature":"s"}},
+          {"id":"z","ev":"log-anchor","vault":"BBBB-BBBB","logSeq":7,"head":"\(a)","ts":4,"tsa":{"signature":"s"}},
+          {"id":"o","ev":"log-anchor","logSeq":1,"head":"\(a)","ts":5,"tsa":{"signature":"s"}}
         ]}
         """)
-        let last = LogAnchor.latest(VaultNotice.list(from: body))
-        XCTAssertEqual(last?.logSeq, 9)
-        XCTAssertEqual(last?.head, b)
+        let byVault = LogAnchor.latestByVault(VaultNotice.list(from: body))
+        XCTAssertEqual(Set(byVault.keys), ["AAAA-AAAA", "BBBB-BBBB"])
+        XCTAssertEqual(byVault["AAAA-AAAA"]?.logSeq, 9)
+        XCTAssertEqual(byVault["AAAA-AAAA"]?.head, b)
+        XCTAssertEqual(byVault["BBBB-BBBB"]?.logSeq, 7)
     }
 }

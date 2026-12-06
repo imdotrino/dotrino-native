@@ -35,7 +35,15 @@ object LogAnchor {
     /** The alarm verdicts: the vault's log lost or changed entries the approver had seen. */
     fun isAlarm(verdict: String) = verdict == TRUNCATED || verdict == FORKED
 
-    /** The newest anchor among a vault's notices, or `null`. */
-    fun latest(notices: List<VaultNotice>): VaultNotice? =
-        notices.filter { it.ev == EV && it.logSeq != null && it.head != null }.maxByOrNull { it.ts }
+    /**
+     * The newest anchor OF EACH VAULT among the notices, by vault ID. Each vault of an account
+     * keeps its own log with its own count, so an anchor is only ever compared with one of the
+     * same vault: comparing a sibling's with another's raised a cut that did not exist
+     * (2026-12-06). An anchor that does not say its vault (vaultd < 0.199.7) is left out, for
+     * the same reason: there is nothing it can be compared with.
+     */
+    fun latestByVault(notices: List<VaultNotice>): Map<String, VaultNotice> =
+        notices.filter { it.ev == EV && it.logSeq != null && it.head != null && !it.vault.isNullOrEmpty() }
+            .groupBy { it.vault!! }
+            .mapValues { (_, l) -> l.maxBy { it.ts } }
 }

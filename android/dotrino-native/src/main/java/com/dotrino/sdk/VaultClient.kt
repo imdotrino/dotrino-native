@@ -60,6 +60,8 @@ data class VaultNotice(
     val product: String? = null, val deviceId: String? = null, val label: String? = null,
     /** `log-anchor` only: the vault's log head (`logSeq` + its hash), sealed by the signer. */
     val logSeq: Long? = null, val head: String? = null,
+    /** `log-anchor` only (vaultd ≥ 0.199.7): WHICH vault of the account it is (the ID of its master). */
+    val vault: String? = null,
     /** `delivered` only (vaultd ≥ 0.190.0): what an unattended device took — `secrets` of drawer [ns], or `passwords`. */
     val ns: String? = null, val kind: String? = null,
     /**
@@ -103,7 +105,7 @@ data class VaultNotice(
                     id = str("id") ?: return@mapNotNull null, ev = str("ev") ?: return@mapNotNull null,
                     version = str("version") ?: "", from = str("from") ?: "", ts = (o["ts"] as? JsonPrimitive)?.longOrNull ?: 0,
                     product = str("product"), deviceId = str("deviceId"), label = str("label"),
-                    logSeq = (o["logSeq"] as? JsonPrimitive)?.longOrNull, head = str("head"),
+                    logSeq = (o["logSeq"] as? JsonPrimitive)?.longOrNull, head = str("head"), vault = str("vault"),
                     ns = str("ns"), kind = str("kind"),
                     outcome = str("outcome"), by = str("by"), byLabel = str("byLabel"),
                 )

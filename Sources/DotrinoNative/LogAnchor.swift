@@ -23,8 +23,18 @@ public enum LogAnchor {
         return .advanced
     }
 
-    /// The newest anchor among a vault's notices, or `nil`.
-    public static func latest(_ notices: [VaultNotice]) -> VaultNotice? {
-        notices.filter { $0.ev == ev && $0.logSeq != nil && $0.head != nil }.max(by: { $0.ts < $1.ts })
+    /// The newest anchor OF EACH VAULT among the notices, by vault ID. Each vault of an account
+    /// keeps its own log with its own count, so an anchor is only ever compared with one of the
+    /// same vault: comparing a sibling's with another's raised a cut that did not exist
+    /// (2026-12-06). An anchor that does not say its vault (vaultd < 0.199.7) is left out, for the
+    /// same reason: there is nothing it can be compared with.
+    public static func latestByVault(_ notices: [VaultNotice]) -> [String: VaultNotice] {
+        var out: [String: VaultNotice] = [:]
+        for n in notices where n.ev == ev && n.logSeq != nil && n.head != nil {
+            guard let v = n.vault, !v.isEmpty else { continue }
+            if let kept = out[v], kept.ts >= n.ts { continue }
+            out[v] = n
+        }
+        return out
     }
 }
