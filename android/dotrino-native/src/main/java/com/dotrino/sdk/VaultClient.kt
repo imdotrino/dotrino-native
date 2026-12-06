@@ -145,6 +145,10 @@ class VaultClient(
         const val ERROR = "vault.error"
         const val ADMIN_EVENT = "vault.admin.event"
         const val SCOPE_APPROVE = "vault:approve"
+        /** What the `transport` permission puts in the paper. */
+        const val SCOPE_TRANSPORT = "vault:secrets:transport"
+        /** A drawer reply older (or newer) than this is refused: `DRAWER_FRESH_MS` of identity. */
+        const val DRAWER_FRESH_MS = 5 * 60 * 1000L
         /** The record does not let this key approve (yet): the owner has to give it `+approve`. */
         const val NO_APPROVE = "no-approve"
         private val json = Json { ignoreUnknownKeys = true }
@@ -216,19 +220,23 @@ class VaultClient(
      * record no longer lets approve is NOT retried — renewing cannot fix that, and retrying
      * would only hide the reason.
      */
-    private suspend fun <T> withPaper(block: suspend () -> T): T = try { block() } catch (e: VaultError) {
-        if (e.code in setOf("scope", "stale-record", "untrusted-issuer", "expired", "legacy-cert-retired", "no-record")) { renew(); block() } else throw e
+    private suspend fun <T> withPaper(needs: String = SCOPE_APPROVE, block: suspend () -> T): T = try { block() } catch (e: VaultError) {
+        if (e.code in setOf("scope", "stale-record", "untrusted-issuer", "expired", "legacy-cert-retired", "no-record")) { renew(needs); block() } else throw e
     }
 
-    /** A new paper for my key. Accepted only if it is from the vault I enrolled with, for my key, and lets me approve. */
-    suspend fun renew(): Account {
+    /**
+     * A new paper for my key. Accepted only if it is from the vault I enrolled with, for my key,
+     * and carries [needs] (`vault:approve` by default; `vault:secrets:transport` for the drawer).
+     */
+    suspend fun renew(needs: String = SCOPE_APPROVE): Account {
         val res = rpc(RENEW, RENEWED, buildJsonObject { put("op", "renew") })
         val cert = res["cert"] as? JsonObject ?: throw VaultError("the vault did not send a paper", "no-cert")
-        Delegation.check(cert, account.vault, keys.publickey, SCOPE_APPROVE)?.let {
+        Delegation.check(cert, account.vault, keys.publickey, needs)?.let {
             // A good paper without `vault:approve` is not a broken paper: the record simply
             // does not let this key approve yet (`+approve` is missing). Said as such, so the
             // screen can tell the owner what to do instead of «invalid renewed paper: scope».
-            if (it == "scope") throw VaultError("the record does not let this device approve", NO_APPROVE)
+            if (it == "scope" && needs == SCOPE_APPROVE) throw VaultError("the record does not let this device approve", NO_APPROVE)
+            if (it == "scope" && needs == SCOPE_TRANSPORT) throw noTransport()
             throw VaultError("invalid renewed paper: $it", it)
         }
         account = account.copy(cert = cert)
@@ -255,6 +263,45 @@ class VaultClient(
         val res = rpc(SECRETS, SECRETS_RESULT, data)
         res["body"] as? JsonObject ?: throw VaultError("the vault answered without a body", "no-body")
     }
+
+    /**
+     * THE `transport` DRAWER, OPENED (`dotrino-proxy-client/docs/transporte-del-perfil.md` §3): the
+     * port of `requestDrawer` of `@dotrino/identity`. Asked through `vault.secrets` with
+     * `publicOnly` (it does not ring the phone), the answer sealed to a fresh key, and checked
+     * like a service checks it ([VaultDrawer.verifyResponder]) before anything in it is used.
+     * Without the `transport` permission the vault answers `unauthorized: scope`, which
+     * [withPaper] renews once (the paper may predate the permission) and then reports as
+     * `no-transport-permission`.
+     */
+    suspend fun transportVars(ns: String = ProfileTransport.DRAWER): Map<String, String> = try {
+        withPaper(SCOPE_TRANSPORT) {
+            val eph = VaultSeal.ReplyKey()
+            val res = rpc(SECRETS, SECRETS_RESULT, buildJsonObject {
+                put("op", "secrets"); put("ns", ns); put("ek", eph.encPub); put("publicOnly", true)
+            }, 20_000)
+            val body = res["body"] as? JsonObject
+            if (body == null || body["op"]?.jsonPrimitive?.content != "secrets.result" || body["ns"]?.jsonPrimitive?.content != ns)
+                throw VaultDrawer.DrawerError("malformed drawer reply", "drawer-malformed")
+            val ts = (body["ts"] as? JsonPrimitive)?.longOrNull
+            if (ts == null || kotlin.math.abs(System.currentTimeMillis() - ts) > DRAWER_FRESH_MS)
+                throw VaultDrawer.DrawerError("stale drawer reply", "drawer-stale")
+            // Opened BEFORE checking the signature: the outer envelope is to the fresh key, and the
+            // record the signature is checked with travels inside. Nothing is used before that check.
+            val payload = (body["enc"] as? JsonObject)?.let { eph.openWrap(it) }
+                ?: throw VaultDrawer.DrawerError("the drawer reply does not open with my key", "drawer-malformed")
+            val known = knownActa()
+            val acta = payload["acta"] as? JsonObject
+            VaultDrawer.verifyResponder(body, res["seal"] as? JsonObject, acta, account.vault,
+                (known?.get("seq") as? JsonPrimitive)?.longOrNull, known?.let { Acta.sealersOf(it) })
+            val sealed = payload["sealed"] as? JsonObject
+                ?: throw VaultDrawer.DrawerError("the vault served the drawer without envelopes (it is too old)", "drawer-unsealed")
+            VaultDrawer.open(sealed, acta, account.vault, known?.let { Acta.sealersOf(it) }, ns) { w -> Crypto.openWrap(w, keys) }
+        }
+    } catch (e: VaultError) {
+        if (e.code == "scope") throw noTransport() else throw e
+    }
+
+    private fun noTransport() = VaultError("this device does not have the transport permission (give it +transport in the vault)", "no-transport-permission")
 
     /** `notify`: whether this device receives request notifications. The vault records it and, to update itself, only asks for approval when some approver can actually find out (vaultd ≥ 0.145.0). `null` says nothing and changes nothing. */
     suspend fun approvals(notify: Boolean? = null): List<Approval> = approvalsWithNotices(notify).items

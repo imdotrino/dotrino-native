@@ -70,8 +70,10 @@ object VaultSeal {
         val encPub: String = Crypto.jwkOf(pair.public as ECPublicKey)
 
         /** Opens an envelope sealed to this key; null when it is not for it. */
-        fun open(envelope: JsonObject): JsonObject? = try {
-            val w = envelope["sealed"] as JsonObject
+        fun open(envelope: JsonObject): JsonObject? = (envelope["sealed"] as? JsonObject)?.let { openWrap(it) }
+
+        /** `openSealed` of `@dotrino/vault/sealed`: a bare `{ epk, iv, ct }` to this key, as JSON; null when it is not for it. */
+        fun openWrap(w: JsonObject): JsonObject? = try {
             val secret = KeyAgreement.getInstance("ECDH").run { init(pair.private); doPhase(Crypto.publicKeyOf(w["epk"]!!.jsonPrimitive.content), true); generateSecret() }
             val plain = Crypto.aesGcmOpen(secret, Crypto.fromB64(w["iv"]!!.jsonPrimitive.content), Crypto.fromB64(w["ct"]!!.jsonPrimitive.content))
             Json.parseToJsonElement(String(plain, Charsets.UTF_8)) as? JsonObject

@@ -88,6 +88,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     private var listeners: [UUID: (Incoming) -> Void] = [:]
     /// The direct road (`useDirect`), for a connection that no `SealedSession` wraps.
     private var direct: DirectTransport?
+    private var turn: ProfileTransport.Turn?
     private var _closed: String?
     public private(set) var token: String?
     /// The proxy node this connection lives on (12 chars), from `connected`.
@@ -167,6 +168,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     }
 
     public func close() {
+        lock.withLock { turn }?.stop()
         ws?.cancel(with: .normalClosure, reason: nil)
         die("closed by us")
     }
@@ -477,17 +479,22 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: peerPubkey ?? pubkeyOfToken(token), bytes: body.count)
             return
         }
+        // More than one part never goes through the proxy (transport design §1). A bare
+        // connection has no mailbox: open the direct channel first, or use a `SealedSession`.
+        if body.count > Mailbox.proxyPartBytes { d?.upgrade(token); throw Mailbox.needsDirectOrConfig(body.count, bin: true) }
         if let pk = peerPubkey { try sendToOrElse(token, body: body) { [weak self] in guard let self else { return }; try? self.sendByPubkey(pk, body: body, toApp: self.app) } }
         else { try sendTo([token], body: body) }
         d?.upgrade(token)
     }
 
-    /// TURN for the direct road: the proxy's credentials for this identity (signed), plus STUN.
-    /// Call after `identifyAs`; without a direct road it does nothing.
-    public func enableTurn(_ publickey: String, sign: (JSON) throws -> String) async {
+    /// TURN for the direct road: the PROFILE'S (`ProfileTransport.Turn` over `source`, usually a
+    /// `ProfileTransport.VaultSource`), renewed by itself until `close`. Call after `identifyAs`;
+    /// without a direct road it does nothing. There is no public TURN any more (transport design §1).
+    public func enableTurn(_ source: ProfileTransport.Source, onWarn: @escaping (String, Error?) -> Void = { _, _ in }) {
         guard let d = lock.withLock({ direct }) else { return }
-        guard let servers = try? await turnCredentials(publickey, sign: sign), !servers.isEmpty else { return }
-        d.setIceServers(servers + IceServer.defaultStun)
+        let t = ProfileTransport.Turn(source: source, onWarn: onWarn)
+        lock.withLock { turn?.stop(); turn = t }
+        t.start(d)
     }
 
     private func onHello(_ from: String, _ msg: JSON) {
@@ -649,21 +656,6 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             throw ProxyError(res["error"]?.string ?? "the proxy did not prune", code: res["code"]?.string ?? "push-prune-failed")
         }
         return res["removed"]?.int.map(Int.init) ?? 0
-    }
-
-    public func turnCredentials(_ publickey: String, sign: (JSON) throws -> String) async throws -> [IceServer] {
-        let data: JSON = ["op": "turn-credentials", "publickey": .string(publickey), "ts": .int(nowMs())]
-        let res = try await request(["type": "turn-credentials", "data": data, "signature": .string(try sign(data))])
-        guard res["enabled"]?.bool == true else { return [] }
-        return (res["iceServers"]?.array ?? []).compactMap { o in
-            let urls: [String]
-            switch o["urls"] {
-            case .string(let u)?: urls = [u]
-            case .array(let a)?: urls = a.compactMap(\.string)
-            default: return nil
-            }
-            return IceServer(urls: urls, username: o["username"]?.string, credential: o["credential"]?.string)
-        }
     }
 
     // MARK: the short code people read out

@@ -149,6 +149,7 @@ class ProxyConnection(
         closed = reason
         ended.complete(reason)
         runCatching { direct?.closeAll() }
+        turn?.stop()
         val e = ProxyError(reason, "disconnected")
         connected.completeExceptionally(e)
         pending.values.forEach { it.completeExceptionally(e) }
@@ -398,20 +399,26 @@ class ProxyConnection(
             traffic.peer(false, d.route(token) ?: "webrtc", token, peerPubkey ?: pubkeyOfToken(token), body.size)
             return
         }
+        // More than one part never goes through the proxy (transport design §1). A bare
+        // connection has no mailbox: open the direct channel first, or use a [SealedSession].
+        if (body.size > Mailbox.PROXY_PART_BYTES) { d?.upgrade(token); throw Mailbox.needsDirectOrConfig(body.size, true) }
         if (peerPubkey != null) sendToOrElse(token, body) { runCatching { sendByPubkey(peerPubkey, body, toApp = app) } }
         else sendTo(listOf(token), body)
         d?.upgrade(token)
     }
 
     /**
-     * TURN for the direct road: the proxy's credentials for this identity (signed), plus STUN.
-     * Call after [identifyAs]; without a direct road it does nothing.
+     * TURN for the direct road: the PROFILE'S ([ProfileTransport.Turn] over [source], usually a
+     * [ProfileTransport.VaultSource]), renewed by itself until [close]. Call after [identifyAs];
+     * without a direct road it does nothing. There is no public TURN any more (transport design §1).
      */
-    suspend fun enableTurn(publickey: String, sign: suspend (JsonObject) -> String) {
+    fun enableTurn(source: ProfileTransport.Source, onWarn: (String, Throwable?) -> Unit = { _, _ -> }) {
         val d = direct ?: return
-        val servers = runCatching { turnCredentials(publickey, sign) }.getOrNull() ?: return
-        if (servers.isNotEmpty()) d.setIceServers(servers + SealedSession.DEFAULT_STUN)
+        turn?.stop()
+        turn = ProfileTransport.Turn(source, turnScope, onWarn).also { it.start(d) }
     }
+    private val turnScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    @Volatile private var turn: ProfileTransport.Turn? = null
 
     /**
      * A BARE connection shows its traffic in the topbar too (0.27.0), with the road each token goes
@@ -625,26 +632,6 @@ class ProxyConnection(
         }, body)
     }
 
-    // ---------- TURN ----------
-
-    /**
-     * `getTurnCredentials` of the JS client: temporary ICE servers from the proxy, for the
-     * direct road. Empty when the proxy has no TURN.
-     */
-    suspend fun turnCredentials(publickey: String, sign: suspend (JsonObject) -> String): List<DirectTransport.IceServer> {
-        val data = buildJsonObject { put("op", "turn-credentials"); put("publickey", publickey); put("ts", System.currentTimeMillis()) }
-        val res = request(buildJsonObject { put("type", "turn-credentials"); put("data", data); put("signature", sign(data)) })
-        if (res["enabled"]?.jsonPrimitive?.content != "true") return emptyList()
-        return (res["iceServers"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { e ->
-            val o = e as? JsonObject ?: return@mapNotNull null
-            val urls = when (val u = o["urls"]) {
-                is JsonPrimitive -> listOf(u.content)
-                is kotlinx.serialization.json.JsonArray -> u.map { it.jsonPrimitive.content }
-                else -> return@mapNotNull null
-            }
-            DirectTransport.IceServer(urls, o["username"]?.jsonPrimitive?.content, o["credential"]?.jsonPrimitive?.content)
-        }
-    }
 
     // ---------- the short code people read out ("give me your code") ----------
 

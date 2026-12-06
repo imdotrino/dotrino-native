@@ -24,9 +24,11 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         public let senderEncPub: String
         public let queued: Bool
         public let queuedAt: Int64?
-        public init(fromToken: String?, fromPubkey: String?, payload: JSON, senderEncPub: String, queued: Bool, queuedAt: Int64?) {
+        /// It came through the sender's mailbox (§4 of the transport design), already checked.
+        public let viaMailbox: Bool
+        public init(fromToken: String?, fromPubkey: String?, payload: JSON, senderEncPub: String, queued: Bool, queuedAt: Int64?, viaMailbox: Bool = false) {
             self.fromToken = fromToken; self.fromPubkey = fromPubkey; self.payload = payload
-            self.senderEncPub = senderEncPub; self.queued = queued; self.queuedAt = queuedAt
+            self.senderEncPub = senderEncPub; self.queued = queued; self.queuedAt = queuedAt; self.viaMailbox = viaMailbox
         }
     }
 
@@ -78,6 +80,27 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     public var onWarn: (String, Error?) -> Void = { _, _ in }
     private var direct: DirectTransport?
     private var push: PushToken?
+    /// THE PROFILE'S TRANSPORT: TURN for the direct road and the mailbox. Without it, only STUN,
+    /// and what passes 768 KB needs a direct channel.
+    private var transport: ProfileTransport.Source?
+    private var turn: ProfileTransport.Turn?
+    /// HTTP for the mailbox; swappable in the tests.
+    var http: ProfileTransport.Http = ProfileTransport.defaultHttp
+
+    /// Plugs in the profile's transport — usually `ProfileTransport.VaultSource` over the account's
+    /// `VaultClient`. The `transport` option of the JS client.
+    public func setTransport(_ t: ProfileTransport.Source?) {
+        let (d, online): (DirectTransport?, Bool) = lock.withLock {
+            turn?.stop()
+            transport = t
+            turn = t.map { ProfileTransport.Turn(source: $0, onWarn: { [weak self] m, e in self?.onWarn(m, e) }) }
+            return (direct, conn != nil)
+        }
+        if online, let d { lock.withLock { turn }?.start(d) }
+    }
+
+    /// The last TURN problem (a code), or nil: for the network sheet.
+    public var turnError: String? { lock.withLock { turn }?.lastError }
     /// Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them.
     private let parts = MessageParts()
 
@@ -102,8 +125,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     }
 
     /// Plugs in the DIRECT ROAD (`DotrinoNativeWebRTC`): what goes by token prefers an open
-    /// channel, and the first message to someone opens one underneath. TURN is asked after
-    /// every identify (signed by the profile).
+    /// channel, and the first message to someone opens one underneath. The profile's TURN
+    /// (`setTransport`) is asked after every identify.
     public func useDirect(_ d: DirectTransport) {
         lock.withLock { direct = d }
         d.bind(
@@ -226,9 +249,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                     lock.withLock { conn = c }
                     do { try await c.announceEncPub(profile.publickey, profile.encPub) { try self.profile.signData($0) } }
                     catch { onWarn("could not announce my encryption key", error) }
-                    if let d = lock.withLock({ direct }) {
-                        Task { [weak self] in await self?.enableTurn(c, d) }
-                    }
+                    if let d = lock.withLock({ direct }) { lock.withLock { turn }?.start(d) }
                     Task { [weak self] in await self?.registerPush(c) }
                     fails = 0
                     setStatus(Status(state: "online", url: u, reason: nil))
@@ -267,6 +288,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
 
     public func close() {
         DotrinoNetwork.unregister(self)
+        lock.withLock { turn }?.stop()
         lock.withLock { direct }?.closeAll()
         let c: ProxyConnection? = lock.withLock { closed = true; return conn }
         c?.close()
@@ -278,14 +300,9 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         return c
     }
 
-    private func enableTurn(_ c: ProxyConnection, _ d: DirectTransport) async {
-        do {
-            let servers = try await c.turnCredentials(profile.publickey) { try self.profile.signData($0) }
-            if !servers.isEmpty { d.setIceServers(servers + IceServer.defaultStun) }
-        } catch { onWarn("could not get TURN credentials", error) }
-    }
-
-    private func deliver(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming) async {
+    /// `mailboxSender`: set when `inc` came out of a mailbox — the key that sealed the notice. The
+    /// envelope inside must be sealed by the SAME key.
+    private func deliver(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, mailboxSender: String? = nil) async {
         // The direct road's signalling is a transport control frame: to WebRTC, not the app.
         if inc.payload["t"]?.string == rtcTag || inc.payload["t"]?.string == BleWire.tag {
             if let d = lock.withLock({ direct }), let from = inc.from { d.handleSignal(from: from, inc.payload) }
@@ -312,10 +329,52 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
             senderEncPub = opened.senderEncPub
         }
         guard payload.object != nil else { onWarn("dropped a sealed payload that is not an object", nil); return }
+        if let ms = mailboxSender, ms != senderEncPub {
+            onWarn("dropped a mailbox message sealed by someone other than its notice's sender (mailbox-sender-mismatch)", nil); return
+        }
+        if Mailbox.isNotice(payload) {
+            // Only first level: a notice inside what came from a mailbox is not followed.
+            if mailboxSender != nil { onWarn("dropped a mailbox notice inside a mailbox message (mailbox-bad-notice)", nil); return }
+            Task { await self.fetchMailbox(c, inc, payload, sender: senderEncPub) }
+            return
+        }
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
         let m = Message(fromToken: inc.from, fromPubkey: claimed, payload: payload,
-                        senderEncPub: senderEncPub, queued: inc.queued, queuedAt: inc.queuedAt)
+                        senderEncPub: senderEncPub, queued: inc.queued, queuedAt: inc.queuedAt, viaMailbox: mailboxSender != nil)
         lock.withLock { Array(messageListeners.values) }.forEach { $0(m) }
+    }
+
+    /// Downloads what a notice points to and delivers it as if it had come through the channel.
+    private func fetchMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
+        let kind: String, bytes: Data
+        do { (kind, bytes) = try await Mailbox.fetch(notice, http: http) } catch {
+            onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error); return
+        }
+        let got: ProxyConnection.Incoming?
+        if kind == "bin" { got = try? ProxyConnection.incomingPackage(from: inc.from, fromPubkey: inc.fromPubkey, body: bytes, queued: inc.queued, queuedAt: inc.queuedAt) }
+        else { got = (try? JSON.parse(bytes)).flatMap { $0.object != nil ? ProxyConnection.Incoming(from: inc.from, fromPubkey: inc.fromPubkey, payload: $0, queued: inc.queued, queuedAt: inc.queuedAt) : nil } }
+        guard let got else { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return }
+        await deliver(c, got, mailboxSender: sender)
+    }
+
+    /// Waits up to `seconds` for a direct channel with `token` (opening one underneath).
+    private func waitDirect(_ token: String, seconds: TimeInterval = Mailbox.directWait) async -> Bool {
+        guard let d = lock.withLock({ direct }) else { return false }
+        if d.isOpen(token) { return true }
+        d.upgrade(token)
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if d.isOpen(token) { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return d.isOpen(token)
+    }
+
+    /// Uploads `sealed` (already sealed to `keys`) to my mailbox and sends `pubkey` the notice, sealed to the same keys.
+    private func sendViaMailbox(_ pubkey: String, _ sealed: Data, keys: [String]) async throws {
+        guard let t = lock.withLock({ transport }) else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
+        let notice = try await Mailbox.post(t, sealed, kind: "bin", http: http)
+        try live().sendByPubkey(pubkey, body: try sealing.sealBinary(notice, to: keys), toApp: app)
     }
 
     /// The encryption key of an identity, VERIFIED against its signature. Throws with `code`.
@@ -342,6 +401,17 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
             traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pk, bytes: sealed.count)
             return
         }
+        // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
+        // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
+        if sealed.count > Mailbox.proxyPartBytes {
+            if let d, await waitDirect(token), d.sendBinary(token, sealed) {
+                traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pk, bytes: sealed.count)
+                return
+            }
+            guard lock.withLock({ transport }) != nil, let pk else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
+            try await sendViaMailbox(pk, sealed, keys: keys)
+            return
+        }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
         if let pk { try c.sendToOrElse(token, body: sealed) { try? c.sendByPubkey(pk, body: sealed, toApp: self.app) } }
         else { try c.sendTo([token], body: sealed) }
@@ -359,11 +429,15 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                             since: traffic.since, proxy: proxy, peers: peers)
     }
 
-    /// Sealed, BY PUBKEY (the proxy's 24 h offline queue). `quiet`: queue without ringing.
+    /// Sealed, BY PUBKEY (the proxy's 24 h offline queue). `quiet`: queue without ringing. More
+    /// than one part (768 KB) cannot wait in the proxy: it goes through the profile's mailbox, and
+    /// without one it fails with `needs-direct-or-config` (send it by token to go direct).
     public func sendSealed(toPubkey pubkey: String, _ payload: JSON, recipientEncPubs: [String] = [], quiet: Bool = false) async throws {
         let c = try live()
         let keys = recipientEncPubs.isEmpty ? [try await c.encPubOf(pubkey)] : recipientEncPubs
-        try c.sendByPubkey(pubkey, body: try sealing.sealBinary(payload, to: keys), quiet: quiet, toApp: app)   // to the SAME app on their side
+        let sealed = try sealing.sealBinary(payload, to: keys)
+        if sealed.count > Mailbox.proxyPartBytes { try await sendViaMailbox(pubkey, sealed, keys: keys); return }
+        try c.sendByPubkey(pubkey, body: sealed, quiet: quiet, toApp: app)   // to the SAME app on their side
     }
 
     public func requestPairingCode(ttlMs: Int64? = nil) async throws -> ProxyConnection.PairingCode {

@@ -1,0 +1,66 @@
+package com.dotrino.sdk
+
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * THE PROFILE'S MAILBOX (`dotrino-proxy-client/docs/transporte-del-perfil.md` §4): the port of
+ * `mailbox.js`. For what passes one part (768 KB) when there is no direct channel: the sender
+ * uploads the envelope already sealed for the recipient to ITS bucket with a signed URL, and sends
+ * a small sealed notice through the proxy. The recipient downloads it, checks the hash, and opens
+ * it as if it had come through the channel. The recipient needs nothing set up.
+ */
+object Mailbox {
+    const val TAG = "__dotrino_mailbox"
+    /** The most accepted from a mailbox (as much as is accepted rejoining parts). */
+    const val MAX_BYTES = 512L * 1024 * 1024
+    /** `PROXY_PART_BYTES`: what passes this never goes through the proxy. */
+    const val PROXY_PART_BYTES = 768 * 1024
+    /** `DIRECT_WAIT_MS`: how long something big waits for a direct channel before the mailbox. */
+    const val DIRECT_WAIT_MS = 10_000L
+
+    class MailboxError(message: String, val code: String) : Exception(message)
+
+    /** Something big with no road (§5). It says the same network works: the first thing a user can do without setting anything up. */
+    fun needsDirectOrConfig(len: Int, bin: Boolean) = MailboxError(
+        "$len ${if (bin) "bytes" else "chars"}: more than 768 KB does not go through the proxy; it works on the same network (direct WebRTC), over Bluetooth, or with a TURN server or a mailbox set up in your vault",
+        "needs-direct-or-config")
+
+    fun sha256Hex(b: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+
+    fun isNotice(o: JsonElement?): Boolean = (o as? JsonObject)?.get("t")?.let { (it as? JsonPrimitive)?.content } == TAG
+
+    /** Uploads [bytes] (a sealed envelope; [kind] `bin` or `json`) and returns the notice that goes through the proxy. */
+    suspend fun post(source: ProfileTransport.Source, bytes: ByteArray, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp): JsonObject {
+        val box = source.mailbox()
+        val (status, _) = http.call("PUT", box.put, emptyMap(), bytes)
+        if (status !in 200..299) throw MailboxError("mailbox: the upload failed ($status)", "mailbox-upload-failed")
+        return buildJsonObject {
+            put("t", TAG); put("get", box.get); put("sha256", sha256Hex(bytes)); put("size", bytes.size); put("k", kind); put("expires", box.expires)
+        }
+    }
+
+    /** Downloads what [notice] says, as `(kind, bytes)`. Stops if anything does not match (URL, size, hash): nothing half delivered. */
+    suspend fun fetch(notice: JsonObject, http: ProfileTransport.Http = ProfileTransport.defaultHttp): Pair<String, ByteArray> {
+        fun s(k: String) = (notice[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val get = s("get")
+        val url = runCatching { java.net.URI(get) }.getOrNull()
+        if (url == null || url.scheme != "https" || url.host.isNullOrEmpty()) throw MailboxError("mailbox: the notice has no https URL", "mailbox-bad-notice")
+        val sha = s("sha256")
+        if (sha == null || !Regex("^[0-9a-f]{64}$").matches(sha)) throw MailboxError("mailbox: the notice has no sha256", "mailbox-bad-notice")
+        val sizeP = notice["size"] as? JsonPrimitive
+        val size = sizeP?.takeIf { !it.isString }?.longOrNull
+        if (size == null || size <= 0 || size > MAX_BYTES) throw MailboxError("mailbox: the notice has a bad size", "mailbox-bad-notice")
+        val kind = s("k")
+        if (kind != "bin" && kind != "json") throw MailboxError("mailbox: the notice has a bad kind", "mailbox-bad-notice")
+        val (status, bytes) = http.call("GET", get!!, emptyMap(), null)
+        if (status !in 200..299) throw MailboxError("mailbox: the download failed ($status)", "mailbox-fetch-failed")
+        if (bytes.size.toLong() != size) throw MailboxError("mailbox: got ${bytes.size} bytes, the notice said $size", "mailbox-bad-content")
+        if (sha256Hex(bytes) != sha) throw MailboxError("mailbox: the hash does not match", "mailbox-bad-content")
+        return kind to bytes
+    }
+}

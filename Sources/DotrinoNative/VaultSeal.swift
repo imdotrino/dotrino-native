@@ -56,8 +56,11 @@ public enum VaultSeal {
         public var encPub: String { Crypto.jwk(raw: key.publicKey.rawRepresentation) }
 
         /// Opens an envelope sealed to this key; nil when it is not for it.
-        public func open(_ envelope: JSON) -> JSON? {
-            guard let w = envelope["sealed"], let epk = w["epk"]?.string, let iv = w["iv"]?.string, let ct = w["ct"]?.string,
+        public func open(_ envelope: JSON) -> JSON? { envelope["sealed"].flatMap { openWrap($0) } }
+
+        /// `openSealed` of `@dotrino/vault/sealed`: a bare `{ epk, iv, ct }` to this key, as JSON; nil when it is not for it.
+        public func openWrap(_ w: JSON) -> JSON? {
+            guard let epk = w["epk"]?.string, let iv = w["iv"]?.string, let ct = w["ct"]?.string,
                   let peer = try? Crypto.agreementKey(jwk: epk),
                   let shared = try? key.sharedSecretFromKeyAgreement(with: peer) else { return nil }
             let secret = shared.withUnsafeBytes { Data($0) }

@@ -57,6 +57,8 @@ class SealedSession(
         val senderEncPub: String,
         val queued: Boolean,
         val queuedAt: Long?,
+        /** It came through the sender's mailbox (§4 of the transport design), already checked. */
+        val viaMailbox: Boolean = false,
     )
 
     /**
@@ -100,6 +102,27 @@ class SealedSession(
     @Volatile private var direct: DirectTransport? = null
     @Volatile private var pushToken: String? = null
 
+    /** THE PROFILE'S TRANSPORT ([ProfileTransport.Source]): TURN for the direct road and the mailbox. Without it, only STUN, and what passes 768 KB needs a direct channel. */
+    @Volatile private var transport: ProfileTransport.Source? = null
+    @Volatile private var turn: ProfileTransport.Turn? = null
+    /** HTTP for the mailbox; swappable in the tests. */
+    internal var http: ProfileTransport.Http = ProfileTransport.defaultHttp
+
+    /**
+     * Plugs in the profile's transport — usually [ProfileTransport.VaultSource] over the account's
+     * [VaultClient]. The `transport` option of the JS client. From then on the direct road uses
+     * the profile's TURN, and what passes 768 KB without a channel goes through the mailbox.
+     */
+    fun setTransport(t: ProfileTransport.Source?) {
+        turn?.stop()
+        transport = t
+        turn = t?.let { ProfileTransport.Turn(it, scope, onWarn) }
+        if (conn != null) direct?.let { d -> turn?.start(d) }
+    }
+
+    /** The last TURN problem (a code), or null: for the network sheet. */
+    val turnError: String? get() = turn?.lastError
+
     /**
      * This phone's push token (FCM). Registered under the profile after EVERY identify (tokens
      * rotate, and a proxy change forgets them): the proxy rings the phone — a ring with no
@@ -119,7 +142,7 @@ class SealedSession(
     /**
      * Plugs in the DIRECT ROAD (WebRTC, module `dotrino-webrtc`). From then on, what goes by
      * token prefers an open channel, and the first message to someone opens one underneath.
-     * TURN credentials are asked after every identify (signed by the profile).
+     * The profile's TURN ([setTransport]) is asked after every identify.
      */
     fun useDirect(d: DirectTransport) {
         direct = d
@@ -216,7 +239,7 @@ class SealedSession(
                     // that is said instead of pretending.
                     try { c.announceEncPub(profile.publickey, profile.encPub) { profile.signData(it) } }
                     catch (e: Exception) { onWarn("could not announce my encryption key", e) }
-                    direct?.let { d -> scope.launch { enableTurn(c, d) } }
+                    direct?.let { d -> turn?.start(d) }
                     scope.launch { registerPush(c) }
                     fails = 0
                     setStatus(Status("online", u))
@@ -250,6 +273,7 @@ class SealedSession(
 
     fun close() {
         closed = true
+        turn?.stop()
         DotrinoNetwork.unregister(statsSource)
         runCatching { direct?.closeAll() }
         runCatching { conn?.close() }
@@ -259,7 +283,12 @@ class SealedSession(
 
     private fun live(): ProxyConnection = conn ?: throw SessionError("not connected to the proxy", "disconnected")
 
-    private suspend fun deliver(c: ProxyConnection, inc: ProxyConnection.Incoming) {
+    /**
+     * [mailboxSender]: set when [inc] came out of a mailbox — the key that sealed the notice. The
+     * envelope inside must be sealed by the SAME key: a notice can only bring what its sender
+     * sealed, not something someone else sealed and left at that URL.
+     */
+    private suspend fun deliver(c: ProxyConnection, inc: ProxyConnection.Incoming, mailboxSender: String? = null) {
         // The signalling of the direct road is a control frame of the transport (like the
         // greeting): it carries no user content and goes to the WebRTC layer, not the app.
         if ((inc.payload["t"] as? kotlinx.serialization.json.JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
@@ -290,9 +319,53 @@ class SealedSession(
             senderEncPub = opened.senderEncPub
         }
         if (payload !is JsonObject) { onWarn("dropped a sealed payload that is not an object", null); return }
+        if (mailboxSender != null && mailboxSender != senderEncPub) {
+            onWarn("dropped a mailbox message sealed by someone other than its notice's sender (mailbox-sender-mismatch)", null)
+            return
+        }
+        if (Mailbox.isNotice(payload)) {
+            // Only first level: a notice inside what came from a mailbox is not followed.
+            if (mailboxSender != null) { onWarn("dropped a mailbox notice inside a mailbox message (mailbox-bad-notice)", null); return }
+            scope.launch { fetchMailbox(c, inc, payload, senderEncPub) }
+            return
+        }
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
-        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt)
+        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt, viaMailbox = mailboxSender != null)
         messageListeners.forEach { runCatching { it(m) } }
+    }
+
+    /** Downloads what a notice points to and delivers it as if it had come through the channel. */
+    private suspend fun fetchMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
+        val (kind, bytes) = try { Mailbox.fetch(notice, http) } catch (e: Exception) {
+            onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e); return
+        }
+        val got = try {
+            if (kind == "bin") ProxyConnection.incomingPackage(inc.from, inc.fromPubkey, bytes, inc.queued, inc.queuedAt)
+            else (kotlinx.serialization.json.Json.parseToJsonElement(String(bytes, Charsets.UTF_8)) as? JsonObject)
+                ?.let { ProxyConnection.Incoming(inc.from, inc.fromPubkey, it, inc.queued, inc.queuedAt) }
+        } catch (e: Exception) { null }
+        if (got == null) { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", null); return }
+        deliver(c, got, mailboxSender = sender)
+    }
+
+    /** Waits up to [ms] for a direct channel with [token] (opening one underneath). */
+    private suspend fun waitDirect(token: String, ms: Long = Mailbox.DIRECT_WAIT_MS): Boolean {
+        val d = direct ?: return false
+        if (d.isOpen(token)) return true
+        d.upgrade(token)
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (d.isOpen(token)) return true
+            delay(100)
+        }
+        return d.isOpen(token)
+    }
+
+    /** Uploads [sealed] (already sealed to [keys]) to my mailbox and sends [pubkey] the notice, sealed to the same keys. */
+    private suspend fun sendViaMailbox(pubkey: String, sealed: ByteArray, keys: List<String>) {
+        val t = transport ?: throw Mailbox.needsDirectOrConfig(sealed.size, true)
+        val notice = Mailbox.post(t, sealed, "bin", http)
+        live().sendByPubkey(pubkey, sealing.sealBinary(notice, keys), toApp = app)
     }
 
     /** The encryption key of an identity, VERIFIED against its signature. Throws with `code`. */
@@ -318,23 +391,22 @@ class SealedSession(
             traffic.peer(false, d.route(token) ?: "webrtc", token, pk, sealed.size)
             return
         }
+        // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
+        // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
+        if (sealed.size > Mailbox.PROXY_PART_BYTES) {
+            if (d != null && waitDirect(token) && d.sendBinary(token, sealed)) {
+                traffic.peer(false, d.route(token) ?: "webrtc", token, pk, sealed.size)
+                return
+            }
+            if (transport == null || pk == null) throw Mailbox.needsDirectOrConfig(sealed.size, true)
+            sendViaMailbox(pk, sealed, keys)
+            return
+        }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
         if (pk != null) c.sendToOrElse(token, sealed) { c.sendByPubkey(pk, sealed, toApp = app) }
         else c.sendTo(listOf(token), sealed)
         // And try to go direct for the next one, without waiting for anybody.
         d?.upgrade(token)
-    }
-
-    /**
-     * TURN for the direct road: temporary credentials from the proxy (`turn-credentials`,
-     * signed by the profile), put in front of the default STUN. A proxy without TURN leaves
-     * STUN only; that is not an error.
-     */
-    private suspend fun enableTurn(c: ProxyConnection, d: DirectTransport) {
-        try {
-            val servers = c.turnCredentials(profile.publickey) { profile.signData(it) }
-            if (servers.isNotEmpty()) d.setIceServers(servers + DEFAULT_STUN)
-        } catch (e: Exception) { onWarn("could not get TURN credentials", e) }
     }
 
     /**
@@ -348,12 +420,18 @@ class SealedSession(
         return NetworkStats(url, app, c?.node, c?.token, isOnline, traffic.since, proxy, peers)
     }
 
-    /** Sealed, BY PUBKEY (the proxy's 24 h offline queue). [quiet]: queue without ringing. */
+    /**
+     * Sealed, BY PUBKEY (the proxy's 24 h offline queue). [quiet]: queue without ringing. More
+     * than one part (768 KB) cannot wait in the proxy: it goes through the profile's mailbox, and
+     * without one it fails with `needs-direct-or-config` (send it by token to go direct).
+     */
     suspend fun sendSealed(pubkey: String, payload: JsonObject, recipientEncPubs: List<String> = emptyList(), quiet: Boolean = false) {
         val c = live()
         val keys = recipientEncPubs.ifEmpty { listOf(c.encPubOf(pubkey)) }
+        val sealed = sealing.sealBinary(payload, keys)
+        if (sealed.size > Mailbox.PROXY_PART_BYTES) { sendViaMailbox(pubkey, sealed, keys); return }
         // To the SAME app on their side (messenger → messenger): their other apps share the key.
-        c.sendByPubkey(pubkey, sealing.sealBinary(payload, keys), quiet, toApp = app)
+        c.sendByPubkey(pubkey, sealed, quiet, toApp = app)
     }
 
     suspend fun requestPairingCode(ttlMs: Long? = null) = live().requestPairingCode(ttlMs)

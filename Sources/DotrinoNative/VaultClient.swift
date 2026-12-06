@@ -131,6 +131,10 @@ public final class VaultClient: @unchecked Sendable {
     public static let errorType = "vault.error"
     public static let adminEvent = "vault.admin.event"
     public static let scopeApprove = "vault:approve"
+    /// What the `transport` permission puts in the paper.
+    public static let scopeTransport = "vault:secrets:transport"
+    /// A drawer reply older (or newer) than this is refused: `DRAWER_FRESH_MS` of identity.
+    public static let drawerFreshMs: Int64 = 5 * 60 * 1000
     /// The record does not let this key approve (yet): the owner has to give it `+approve`.
     public static let noApprove = "no-approve"
 
@@ -253,25 +257,27 @@ public final class VaultClient: @unchecked Sendable {
     /// `vault:approve`, and after a record change it is behind. A revoked device or one the
     /// record no longer lets approve is NOT retried — renewing cannot fix that, and retrying
     /// would only hide the reason.
-    private func withPaper<T>(_ block: () async throws -> T) async throws -> T {
+    private func withPaper<T>(needs: String = VaultClient.scopeApprove, _ block: () async throws -> T) async throws -> T {
         do { return try await block() } catch let e as VaultError
             where ["scope", "stale-record", "untrusted-issuer", "expired", "legacy-cert-retired", "no-record"].contains(e.code) {
-            _ = try await renew()
+            _ = try await renew(needs: needs)
             return try await block()
         }
     }
 
-    /// A new paper for my key. Accepted only if it is from the vault I enrolled with, for my key, and lets me approve.
+    /// A new paper for my key. Accepted only if it is from the vault I enrolled with, for my key,
+    /// and carries `needs` (`vault:approve` by default; `vault:secrets:transport` for the drawer).
     @discardableResult
-    public func renew() async throws -> Account {
+    public func renew(needs: String = VaultClient.scopeApprove) async throws -> Account {
         let res = try await rpc(Self.renewType, Self.renewed, ["op": "renew"])
         guard let cert = res["cert"], cert.object != nil else { throw VaultError("the vault did not send a paper", code: "no-cert") }
         let a = account
-        if let why = Delegation.check(cert, vault: a.vault, sub: keys.publickey, expectedScope: Self.scopeApprove) {
+        if let why = Delegation.check(cert, vault: a.vault, sub: keys.publickey, expectedScope: needs) {
             // A good paper without `vault:approve` is not a broken paper: the record simply
             // does not let this key approve yet (`+approve` is missing). Said as such, so the
             // screen can tell the owner what to do instead of «invalid renewed paper: scope».
-            if why == "scope" { throw VaultError("the record does not let this device approve", code: Self.noApprove) }
+            if why == "scope" && needs == Self.scopeApprove { throw VaultError("the record does not let this device approve", code: Self.noApprove) }
+            if why == "scope" && needs == Self.scopeTransport { throw Self.noTransport() }
             throw VaultError("invalid renewed paper: \(why)", code: why)
         }
         var n = a
@@ -279,6 +285,43 @@ public final class VaultClient: @unchecked Sendable {
         stateLock.withLock { _account = n }
         onRenewed(n)
         return n
+    }
+
+    private static func noTransport() -> VaultError {
+        VaultError("this device does not have the transport permission (give it +transport in the vault)", code: "no-transport-permission")
+    }
+
+    /// THE `transport` DRAWER, OPENED (`dotrino-proxy-client/docs/transporte-del-perfil.md` §3): the
+    /// port of `requestDrawer` of `@dotrino/identity` (same as `VaultClient.kt`). Through
+    /// `vault.secrets` with `publicOnly` (it does not ring the phone), the answer sealed to a fresh
+    /// key and checked like a service checks it before anything in it is used. A paper older than
+    /// the permission is renewed once; without the permission, `no-transport-permission`.
+    public func transportVars(ns: String = ProfileTransport.drawer) async throws -> [String: String] {
+        do {
+            return try await withPaper(needs: Self.scopeTransport) {
+                let eph = VaultSeal.ReplyKey()
+                let res = try await rpc(Self.secrets, Self.secretsResult,
+                                        ["op": "secrets", "ns": .string(ns), "ek": .string(eph.encPub), "publicOnly": true], timeout: 20)
+                guard let body = res["body"], body["op"]?.string == "secrets.result", body["ns"]?.string == ns else {
+                    throw VaultDrawer.DrawerError("malformed drawer reply", code: "drawer-malformed")
+                }
+                guard let ts = body["ts"]?.int, abs(nowMs() - ts) <= Self.drawerFreshMs else { throw VaultDrawer.DrawerError("stale drawer reply", code: "drawer-stale") }
+                // Opened BEFORE checking the signature: the outer envelope is to the fresh key, and the
+                // record the signature is checked with travels inside. Nothing is used before that check.
+                guard let enc = body["enc"], let payload = eph.openWrap(enc) else {
+                    throw VaultDrawer.DrawerError("the drawer reply does not open with my key", code: "drawer-malformed")
+                }
+                let known = knownActa()
+                let sealers = known.map { Acta.sealersOf($0) }
+                let master = account.vault
+                try VaultDrawer.verifyResponder(body: body, seal: res["seal"], acta: payload["acta"], master: master,
+                                                knownSeq: known?["seq"]?.int, knownSealers: sealers)
+                guard let sealed = payload["sealed"], sealed.object != nil else {
+                    throw VaultDrawer.DrawerError("the vault served the drawer without envelopes (it is too old)", code: "drawer-unsealed")
+                }
+                return try VaultDrawer.open(sealed, acta: payload["acta"], master: master, sealers: sealers, ns: ns) { try Crypto.openWrap($0, keys: self.keys) }
+            }
+        } catch let e as VaultError where e.code == "scope" { throw Self.noTransport() }
     }
 
     private func secretsCall(_ data: [String: JSON]) async throws -> JSON {
