@@ -34,7 +34,8 @@ class MailboxTest {
         val notice = Mailbox.post(source, bytes, "bin", http)
         assertTrue(Mailbox.isNotice(notice))
         assertEquals("https://box.example/o1?sig=get", notice["get"]!!.jsonPrimitive.content)
-        assertEquals(Mailbox.sha256Hex(bytes), notice["sha256"]!!.jsonPrimitive.content)
+        assertTrue("the bucket gets it encrypted, not the message", Mailbox.sha256Hex(bytes) != notice["sha256"]!!.jsonPrimitive.content)
+        assertEquals(32, java.util.Base64.getDecoder().decode(notice["key"]!!.jsonPrimitive.content).size)
         val (kind, got) = Mailbox.fetch(notice, http)
         assertEquals("bin", kind)
         assertArrayEquals(bytes, got)
@@ -51,6 +52,8 @@ class MailboxTest {
         code("mailbox-bad-content") { Mailbox.fetch(with("size", JsonPrimitive(5)), http) }
         code("mailbox-bad-content") { Mailbox.fetch(with("sha256", JsonPrimitive("0".repeat(64))), http) }
         code("mailbox-fetch-failed") { Mailbox.fetch(with("get", JsonPrimitive("https://box.example/none")), http) }
+        code("mailbox-bad-notice") { Mailbox.fetch(with("key", JsonPrimitive("short")), http) }
+        code("mailbox-bad-content") { Mailbox.fetch(with("key", JsonPrimitive(java.util.Base64.getEncoder().encodeToString(ByteArray(32)))), http) }
         code("mailbox-upload-failed") { Mailbox.post(source, bytes, "bin") { _, _, _, _ -> 403 to ByteArray(0) } }
     }
 

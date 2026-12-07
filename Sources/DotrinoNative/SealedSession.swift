@@ -300,9 +300,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         return c
     }
 
-    /// `mailboxSender`: set when `inc` came out of a mailbox — the key that sealed the notice. The
-    /// envelope inside must be sealed by the SAME key.
-    private func deliver(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, mailboxSender: String? = nil) async {
+    private func deliver(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming) async {
         // The direct road's signalling is a transport control frame: to WebRTC, not the app.
         if inc.payload["t"]?.string == rtcTag || inc.payload["t"]?.string == BleWire.tag {
             if let d = lock.withLock({ direct }), let from = inc.from { d.handleSignal(from: from, inc.payload) }
@@ -329,32 +327,33 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
             senderEncPub = opened.senderEncPub
         }
         guard payload.object != nil else { onWarn("dropped a sealed payload that is not an object", nil); return }
-        if let ms = mailboxSender, ms != senderEncPub {
-            onWarn("dropped a mailbox message sealed by someone other than its notice's sender (mailbox-sender-mismatch)", nil); return
-        }
         if Mailbox.isNotice(payload) {
-            // Only first level: a notice inside what came from a mailbox is not followed.
-            if mailboxSender != nil { onWarn("dropped a mailbox notice inside a mailbox message (mailbox-bad-notice)", nil); return }
             Task { await self.fetchMailbox(c, inc, payload, sender: senderEncPub) }
             return
         }
+        emit(c, inc, payload, senderEncPub: senderEncPub, viaMailbox: false)
+    }
+
+    private func emit(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ payload: JSON, senderEncPub: String, viaMailbox: Bool) {
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
         let m = Message(fromToken: inc.from, fromPubkey: claimed, payload: payload,
-                        senderEncPub: senderEncPub, queued: inc.queued, queuedAt: inc.queuedAt, viaMailbox: mailboxSender != nil)
+                        senderEncPub: senderEncPub, queued: inc.queued, queuedAt: inc.queuedAt, viaMailbox: viaMailbox)
         lock.withLock { Array(messageListeners.values) }.forEach { $0(m) }
     }
 
-    /// Downloads what a notice points to and delivers it as if it had come through the channel.
+    /// Downloads what a notice points to, checks and decrypts it with the notice's key, and delivers
+    /// it. The notice came sealed: it says who sent it and carries the hash and the key. What comes
+    /// out is the message itself (another notice inside is not followed).
     private func fetchMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
-        let kind: String, bytes: Data
-        do { (kind, bytes) = try await Mailbox.fetch(notice, http: http) } catch {
+        let kind: String, plain: Data
+        do { (kind, plain) = try await Mailbox.fetch(notice, http: http) } catch {
             onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error); return
         }
-        let got: ProxyConnection.Incoming?
-        if kind == "bin" { got = try? ProxyConnection.incomingPackage(from: inc.from, fromPubkey: inc.fromPubkey, body: bytes, queued: inc.queued, queuedAt: inc.queuedAt) }
-        else { got = (try? JSON.parse(bytes)).flatMap { $0.object != nil ? ProxyConnection.Incoming(from: inc.from, fromPubkey: inc.fromPubkey, payload: $0, queued: inc.queued, queuedAt: inc.queuedAt) : nil } }
-        guard let got else { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return }
-        await deliver(c, got, mailboxSender: sender)
+        let payload: JSON? = kind == "bin" ? (try? BinPack.unpack(plain))?.resolved() : (try? JSON.parse(plain))
+        guard let payload, payload.object != nil, !Mailbox.isNotice(payload) else {
+            onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return
+        }
+        emit(c, inc, payload, senderEncPub: sender, viaMailbox: true)
     }
 
     /// Waits up to `seconds` for a direct channel with `token` (opening one underneath).
@@ -370,10 +369,11 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         return d.isOpen(token)
     }
 
-    /// Uploads `sealed` (already sealed to `keys`) to my mailbox and sends `pubkey` the notice, sealed to the same keys.
-    private func sendViaMailbox(_ pubkey: String, _ sealed: Data, keys: [String]) async throws {
-        guard let t = lock.withLock({ transport }) else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
-        let notice = try await Mailbox.post(t, sealed, kind: "bin", http: http)
+    /// The message goes up ONCE to my mailbox, encrypted with a fresh key; `pubkey` gets the notice
+    /// (URL, key and hash) sealed to `keys`: every device of the person opens the same upload.
+    private func sendViaMailbox(_ pubkey: String, _ payload: JSON, size: Int, keys: [String]) async throws {
+        guard let t = lock.withLock({ transport }) else { throw Mailbox.needsDirectOrConfig(size, bin: true) }
+        let notice = try await Mailbox.post(t, Data(payload.text.utf8), kind: "json", http: http)
         try live().sendByPubkey(pubkey, body: try sealing.sealBinary(notice, to: keys), toApp: app)
     }
 
@@ -409,7 +409,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                 return
             }
             guard lock.withLock({ transport }) != nil, let pk else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
-            try await sendViaMailbox(pk, sealed, keys: keys)
+            try await sendViaMailbox(pk, payload, size: sealed.count, keys: keys)
             return
         }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
@@ -436,7 +436,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         let c = try live()
         let keys = recipientEncPubs.isEmpty ? [try await c.encPubOf(pubkey)] : recipientEncPubs
         let sealed = try sealing.sealBinary(payload, to: keys)
-        if sealed.count > Mailbox.proxyPartBytes { try await sendViaMailbox(pubkey, sealed, keys: keys); return }
+        if sealed.count > Mailbox.proxyPartBytes { try await sendViaMailbox(pubkey, payload, size: sealed.count, keys: keys); return }
         try c.sendByPubkey(pubkey, body: sealed, quiet: quiet, toApp: app)   // to the SAME app on their side
     }
 

@@ -1,9 +1,11 @@
 import Foundation
+import CryptoKit
 
 /// THE PROFILE'S MAILBOX (`dotrino-proxy-client/docs/transporte-del-perfil.md` §4): the port of
 /// `mailbox.js` (same as `Mailbox.kt`). For what passes one part (768 KB) when there is no direct
-/// channel: the envelope, already sealed for the recipient, goes to the sender's bucket through a
-/// signed URL, and a small sealed notice goes through the proxy.
+/// channel: the message is encrypted ONCE with a fresh AES-256-GCM key and goes to the sender's
+/// bucket through a signed URL; each device gets a small sealed notice with the URL, the key and the
+/// hash. The bucket deletes by itself (its expiry rule).
 public enum Mailbox {
     public static let tag = "__dotrino_mailbox"
     /// The most accepted from a mailbox (as much as is accepted rejoining parts).
@@ -27,16 +29,21 @@ public enum Mailbox {
 
     public static func isNotice(_ o: JSON?) -> Bool { o?["t"]?.string == tag }
 
-    /// Uploads `bytes` (a sealed envelope; `kind` `bin` or `json`) and returns the notice that goes through the proxy.
-    public static func post(_ source: ProfileTransport.Source, _ bytes: Data, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp) async throws -> JSON {
+    /// Encrypts `plain` (the message: a package if `kind` is `bin`, its JSON if `json`) with a fresh key, uploads it once and returns the notice, unsealed.
+    public static func post(_ source: ProfileTransport.Source, _ plain: Data, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp) async throws -> JSON {
         let box = try await source.mailbox()
+        let key = SymmetricKey(size: .bits256)
+        let nonce = AES.GCM.Nonce()
+        let sealed = try AES.GCM.seal(plain, using: key, nonce: nonce)
+        let bytes = sealed.ciphertext + sealed.tag   // como WebCrypto: el texto cifrado y la etiqueta detrás
         let (status, _) = try await http("PUT", box.put, [:], bytes)
         guard (200..<300).contains(status) else { throw MailboxError("mailbox: the upload failed (\(status))", code: "mailbox-upload-failed") }
+        let raw = key.withUnsafeBytes { Data($0) }
         return ["t": .string(tag), "get": .string(box.get), "sha256": .string(Crypto.sha256Hex(bytes)), "size": .int(Int64(bytes.count)),
-                "k": .string(kind), "expires": .int(box.expires)]
+                "k": .string(kind), "key": .string(raw.base64EncodedString()), "iv": .string(Data(nonce).base64EncodedString()), "expires": .int(box.expires)]
     }
 
-    /// Downloads what `notice` says, as `(kind, bytes)`. Stops if anything does not match.
+    /// Downloads what `notice` says and decrypts it, as `(kind, plain)`. Stops if anything does not match.
     public static func fetch(_ notice: JSON, http: ProfileTransport.Http = ProfileTransport.defaultHttp) async throws -> (String, Data) {
         guard let get = notice["get"]?.string, let u = URLComponents(string: get), u.scheme == "https", !(u.host ?? "").isEmpty else {
             throw MailboxError("mailbox: the notice has no https URL", code: "mailbox-bad-notice")
@@ -46,10 +53,18 @@ public enum Mailbox {
         }
         guard let size = notice["size"]?.int, size > 0, size <= maxBytes else { throw MailboxError("mailbox: the notice has a bad size", code: "mailbox-bad-notice") }
         guard let kind = notice["k"]?.string, kind == "bin" || kind == "json" else { throw MailboxError("mailbox: the notice has a bad kind", code: "mailbox-bad-notice") }
+        guard let raw = notice["key"]?.string.flatMap({ Data(base64Encoded: $0) }), raw.count == 32,
+              let iv = notice["iv"]?.string.flatMap({ Data(base64Encoded: $0) }), iv.count == 12, let nonce = try? AES.GCM.Nonce(data: iv) else {
+            throw MailboxError("mailbox: the notice has a bad key", code: "mailbox-bad-notice")
+        }
         let (status, bytes) = try await http("GET", get, [:], nil)
         guard (200..<300).contains(status) else { throw MailboxError("mailbox: the download failed (\(status))", code: "mailbox-fetch-failed") }
         guard Int64(bytes.count) == size else { throw MailboxError("mailbox: got \(bytes.count) bytes, the notice said \(size)", code: "mailbox-bad-content") }
         guard Crypto.sha256Hex(bytes) == sha else { throw MailboxError("mailbox: the hash does not match", code: "mailbox-bad-content") }
-        return (kind, bytes)
+        guard bytes.count > 16, let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: bytes.dropLast(16), tag: bytes.suffix(16)),
+              let plain = try? AES.GCM.open(box, using: SymmetricKey(data: raw)) else {
+            throw MailboxError("mailbox: the content does not open with the notice key", code: "mailbox-bad-content")
+        }
+        return (kind, plain)
     }
 }

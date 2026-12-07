@@ -269,9 +269,9 @@ class VaultClient(
      * port of `requestDrawer` of `@dotrino/identity`. Asked through `vault.secrets` with
      * `publicOnly` (it does not ring the phone), the answer sealed to a fresh key, and checked
      * like a service checks it ([VaultDrawer.verifyResponder]) before anything in it is used.
-     * Without the `transport` permission the vault answers `unauthorized: scope`, which
-     * [withPaper] renews once (the paper may predate the permission) and then reports as
-     * `no-transport-permission`.
+     * Every device of the account gets it (no permission, 2026-12-07). A vault before 0.202.0
+     * still asks the paper for its scope (`unauthorized: scope`), which [withPaper] renews once;
+     * refused, `no-transport-permission`.
      */
     suspend fun transportVars(ns: String = ProfileTransport.DRAWER): Map<String, String> = try {
         withPaper(SCOPE_TRANSPORT) {
@@ -301,7 +301,7 @@ class VaultClient(
         if (e.code == "scope") throw noTransport() else throw e
     }
 
-    private fun noTransport() = VaultError("this device does not have the transport permission (give it +transport in the vault)", "no-transport-permission")
+    private fun noTransport() = VaultError("the vault did not give this device the transport drawer: it serves it to every device of the account from vaultd 0.202.0", "no-transport-permission")
 
     /** `notify`: whether this device receives request notifications. The vault records it and, to update itself, only asks for approval when some approver can actually find out (vaultd ≥ 0.145.0). `null` says nothing and changes nothing. */
     suspend fun approvals(notify: Boolean? = null): List<Approval> = approvalsWithNotices(notify).items

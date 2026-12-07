@@ -283,12 +283,7 @@ class SealedSession(
 
     private fun live(): ProxyConnection = conn ?: throw SessionError("not connected to the proxy", "disconnected")
 
-    /**
-     * [mailboxSender]: set when [inc] came out of a mailbox — the key that sealed the notice. The
-     * envelope inside must be sealed by the SAME key: a notice can only bring what its sender
-     * sealed, not something someone else sealed and left at that URL.
-     */
-    private suspend fun deliver(c: ProxyConnection, inc: ProxyConnection.Incoming, mailboxSender: String? = null) {
+    private suspend fun deliver(c: ProxyConnection, inc: ProxyConnection.Incoming) {
         // The signalling of the direct road is a control frame of the transport (like the
         // greeting): it carries no user content and goes to the WebRTC layer, not the app.
         if ((inc.payload["t"] as? kotlinx.serialization.json.JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
@@ -319,33 +314,34 @@ class SealedSession(
             senderEncPub = opened.senderEncPub
         }
         if (payload !is JsonObject) { onWarn("dropped a sealed payload that is not an object", null); return }
-        if (mailboxSender != null && mailboxSender != senderEncPub) {
-            onWarn("dropped a mailbox message sealed by someone other than its notice's sender (mailbox-sender-mismatch)", null)
-            return
-        }
         if (Mailbox.isNotice(payload)) {
-            // Only first level: a notice inside what came from a mailbox is not followed.
-            if (mailboxSender != null) { onWarn("dropped a mailbox notice inside a mailbox message (mailbox-bad-notice)", null); return }
             scope.launch { fetchMailbox(c, inc, payload, senderEncPub) }
             return
         }
+        emit(c, inc, payload, senderEncPub, viaMailbox = false)
+    }
+
+    private fun emit(c: ProxyConnection, inc: ProxyConnection.Incoming, payload: JsonObject, senderEncPub: String, viaMailbox: Boolean) {
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
-        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt, viaMailbox = mailboxSender != null)
+        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt, viaMailbox = viaMailbox)
         messageListeners.forEach { runCatching { it(m) } }
     }
 
-    /** Downloads what a notice points to and delivers it as if it had come through the channel. */
+    /**
+     * Downloads what a notice points to, checks and decrypts it with the notice's key, and delivers
+     * it. The notice came sealed: it says who sent it and carries the hash and the key. What comes
+     * out is the message itself (not another notice: that is not followed).
+     */
     private suspend fun fetchMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
-        val (kind, bytes) = try { Mailbox.fetch(notice, http) } catch (e: Exception) {
+        val (kind, plain) = try { Mailbox.fetch(notice, http) } catch (e: Exception) {
             onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e); return
         }
-        val got = try {
-            if (kind == "bin") ProxyConnection.incomingPackage(inc.from, inc.fromPubkey, bytes, inc.queued, inc.queuedAt)
-            else (kotlinx.serialization.json.Json.parseToJsonElement(String(bytes, Charsets.UTF_8)) as? JsonObject)
-                ?.let { ProxyConnection.Incoming(inc.from, inc.fromPubkey, it, inc.queued, inc.queuedAt) }
+        val payload = try {
+            if (kind == "bin") BinPack.unpack(plain).resolved() as? JsonObject
+            else kotlinx.serialization.json.Json.parseToJsonElement(String(plain, Charsets.UTF_8)) as? JsonObject
         } catch (e: Exception) { null }
-        if (got == null) { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", null); return }
-        deliver(c, got, mailboxSender = sender)
+        if (payload == null || Mailbox.isNotice(payload)) { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", null); return }
+        emit(c, inc, payload, sender, viaMailbox = true)
     }
 
     /** Waits up to [ms] for a direct channel with [token] (opening one underneath). */
@@ -361,10 +357,13 @@ class SealedSession(
         return d.isOpen(token)
     }
 
-    /** Uploads [sealed] (already sealed to [keys]) to my mailbox and sends [pubkey] the notice, sealed to the same keys. */
-    private suspend fun sendViaMailbox(pubkey: String, sealed: ByteArray, keys: List<String>) {
-        val t = transport ?: throw Mailbox.needsDirectOrConfig(sealed.size, true)
-        val notice = Mailbox.post(t, sealed, "bin", http)
+    /**
+     * The message goes up ONCE to my mailbox, encrypted with a fresh key; [pubkey] gets the notice
+     * (URL, key and hash) sealed to [keys] — every device of the person opens the same upload.
+     */
+    private suspend fun sendViaMailbox(pubkey: String, payload: JsonObject, size: Int, keys: List<String>) {
+        val t = transport ?: throw Mailbox.needsDirectOrConfig(size, true)
+        val notice = Mailbox.post(t, payload.toString().toByteArray(Charsets.UTF_8), "json", http)
         live().sendByPubkey(pubkey, sealing.sealBinary(notice, keys), toApp = app)
     }
 
@@ -399,7 +398,7 @@ class SealedSession(
                 return
             }
             if (transport == null || pk == null) throw Mailbox.needsDirectOrConfig(sealed.size, true)
-            sendViaMailbox(pk, sealed, keys)
+            sendViaMailbox(pk, payload, sealed.size, keys)
             return
         }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
@@ -429,7 +428,7 @@ class SealedSession(
         val c = live()
         val keys = recipientEncPubs.ifEmpty { listOf(c.encPubOf(pubkey)) }
         val sealed = sealing.sealBinary(payload, keys)
-        if (sealed.size > Mailbox.PROXY_PART_BYTES) { sendViaMailbox(pubkey, sealed, keys); return }
+        if (sealed.size > Mailbox.PROXY_PART_BYTES) { sendViaMailbox(pubkey, payload, sealed.size, keys); return }
         // To the SAME app on their side (messenger → messenger): their other apps share the key.
         c.sendByPubkey(pubkey, sealed, quiet, toApp = app)
     }

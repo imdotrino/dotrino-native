@@ -101,7 +101,8 @@ final class MailboxTests: XCTestCase {
         let bytes = Data((0..<1_000_000).map { UInt8($0 % 251) })
         let notice = try await Mailbox.post(Src(), bytes, kind: "bin", http: http)
         XCTAssertTrue(Mailbox.isNotice(notice))
-        XCTAssertEqual(notice["sha256"]?.string, Crypto.sha256Hex(bytes))
+        XCTAssertNotEqual(notice["sha256"]?.string, Crypto.sha256Hex(bytes), "the bucket gets it encrypted")
+        XCTAssertEqual(notice["key"]?.string.flatMap { Data(base64Encoded: $0) }?.count, 32)
         let (kind, got) = try await Mailbox.fetch(notice, http: http)
         XCTAssertEqual(kind, "bin"); XCTAssertEqual(got, bytes)
     }
@@ -116,6 +117,8 @@ final class MailboxTests: XCTestCase {
         await code("mailbox-bad-notice") { _ = try await Mailbox.fetch(with("k", "exe"), http: http) }
         await code("mailbox-bad-content") { _ = try await Mailbox.fetch(with("size", .int(5)), http: http) }
         await code("mailbox-bad-content") { _ = try await Mailbox.fetch(with("sha256", .string(String(repeating: "0", count: 64))), http: http) }
+        await code("mailbox-bad-notice") { _ = try await Mailbox.fetch(with("key", "short"), http: http) }
+        await code("mailbox-bad-content") { _ = try await Mailbox.fetch(with("key", .string(Data(count: 32).base64EncodedString())), http: http) }
         await code("mailbox-fetch-failed") { _ = try await Mailbox.fetch(with("get", "https://box.example/none"), http: http) }
         await code("mailbox-upload-failed") { _ = try await Mailbox.post(Src(), Data("x".utf8), kind: "bin", http: { _, _, _, _ in (403, Data()) }) }
     }

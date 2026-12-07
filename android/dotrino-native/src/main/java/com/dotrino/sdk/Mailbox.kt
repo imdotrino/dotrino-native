@@ -10,9 +10,10 @@ import kotlinx.serialization.json.put
 /**
  * THE PROFILE'S MAILBOX (`dotrino-proxy-client/docs/transporte-del-perfil.md` §4): the port of
  * `mailbox.js`. For what passes one part (768 KB) when there is no direct channel: the sender
- * uploads the envelope already sealed for the recipient to ITS bucket with a signed URL, and sends
- * a small sealed notice through the proxy. The recipient downloads it, checks the hash, and opens
- * it as if it had come through the channel. The recipient needs nothing set up.
+ * encrypts the message ONCE with a fresh AES-256-GCM key, uploads it to ITS bucket with a signed
+ * URL, and sends each device a small sealed notice with the URL, the key and the hash. The
+ * recipient downloads, checks the hash and decrypts. It needs nothing set up. The bucket deletes
+ * by itself (its expiry rule).
  */
 object Mailbox {
     const val TAG = "__dotrino_mailbox"
@@ -34,17 +35,31 @@ object Mailbox {
 
     fun isNotice(o: JsonElement?): Boolean = (o as? JsonObject)?.get("t")?.let { (it as? JsonPrimitive)?.content } == TAG
 
-    /** Uploads [bytes] (a sealed envelope; [kind] `bin` or `json`) and returns the notice that goes through the proxy. */
-    suspend fun post(source: ProfileTransport.Source, bytes: ByteArray, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp): JsonObject {
+    private val b64 = java.util.Base64.getEncoder()
+    private val unb64 = java.util.Base64.getDecoder()
+
+    private fun gcm(mode: Int, key: ByteArray, iv: ByteArray, data: ByteArray): ByteArray =
+        javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(mode, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+            doFinal(data)
+        }
+
+    /** Encrypts [plain] (the message: a package if [kind] is `bin`, its JSON if `json`) with a fresh key, uploads it once and returns the notice, unsealed. */
+    suspend fun post(source: ProfileTransport.Source, plain: ByteArray, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp): JsonObject {
         val box = source.mailbox()
+        val rnd = java.security.SecureRandom()
+        val key = ByteArray(32).also { rnd.nextBytes(it) }
+        val iv = ByteArray(12).also { rnd.nextBytes(it) }
+        val bytes = gcm(javax.crypto.Cipher.ENCRYPT_MODE, key, iv, plain)
         val (status, _) = http.call("PUT", box.put, emptyMap(), bytes)
         if (status !in 200..299) throw MailboxError("mailbox: the upload failed ($status)", "mailbox-upload-failed")
         return buildJsonObject {
-            put("t", TAG); put("get", box.get); put("sha256", sha256Hex(bytes)); put("size", bytes.size); put("k", kind); put("expires", box.expires)
+            put("t", TAG); put("get", box.get); put("sha256", sha256Hex(bytes)); put("size", bytes.size); put("k", kind)
+            put("key", b64.encodeToString(key)); put("iv", b64.encodeToString(iv)); put("expires", box.expires)
         }
     }
 
-    /** Downloads what [notice] says, as `(kind, bytes)`. Stops if anything does not match (URL, size, hash): nothing half delivered. */
+    /** Downloads what [notice] says and decrypts it, as `(kind, plain)`. Stops if anything does not match (URL, size, hash, key): nothing half delivered. */
     suspend fun fetch(notice: JsonObject, http: ProfileTransport.Http = ProfileTransport.defaultHttp): Pair<String, ByteArray> {
         fun s(k: String) = (notice[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val get = s("get")
@@ -57,10 +72,16 @@ object Mailbox {
         if (size == null || size <= 0 || size > MAX_BYTES) throw MailboxError("mailbox: the notice has a bad size", "mailbox-bad-notice")
         val kind = s("k")
         if (kind != "bin" && kind != "json") throw MailboxError("mailbox: the notice has a bad kind", "mailbox-bad-notice")
+        val key = runCatching { unb64.decode(s("key")) }.getOrNull()
+        val iv = runCatching { unb64.decode(s("iv")) }.getOrNull()
+        if (key == null || key.size != 32 || iv == null || iv.size != 12) throw MailboxError("mailbox: the notice has a bad key", "mailbox-bad-notice")
         val (status, bytes) = http.call("GET", get!!, emptyMap(), null)
         if (status !in 200..299) throw MailboxError("mailbox: the download failed ($status)", "mailbox-fetch-failed")
         if (bytes.size.toLong() != size) throw MailboxError("mailbox: got ${bytes.size} bytes, the notice said $size", "mailbox-bad-content")
         if (sha256Hex(bytes) != sha) throw MailboxError("mailbox: the hash does not match", "mailbox-bad-content")
-        return kind to bytes
+        val plain = try { gcm(javax.crypto.Cipher.DECRYPT_MODE, key, iv, bytes) } catch (e: Exception) {
+            throw MailboxError("mailbox: the content does not open with the notice key", "mailbox-bad-content")
+        }
+        return kind to plain
     }
 }

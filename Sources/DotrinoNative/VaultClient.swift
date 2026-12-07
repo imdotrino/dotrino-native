@@ -288,14 +288,14 @@ public final class VaultClient: @unchecked Sendable {
     }
 
     private static func noTransport() -> VaultError {
-        VaultError("this device does not have the transport permission (give it +transport in the vault)", code: "no-transport-permission")
+        VaultError("the vault did not give this device the transport drawer: it serves it to every device of the account from vaultd 0.202.0", code: "no-transport-permission")
     }
 
     /// THE `transport` DRAWER, OPENED (`dotrino-proxy-client/docs/transporte-del-perfil.md` §3): the
     /// port of `requestDrawer` of `@dotrino/identity` (same as `VaultClient.kt`). Through
     /// `vault.secrets` with `publicOnly` (it does not ring the phone), the answer sealed to a fresh
     /// key and checked like a service checks it before anything in it is used. A paper older than
-    /// the permission is renewed once; without the permission, `no-transport-permission`.
+    /// the scope is renewed once (a vault before 0.202.0 still asks for it); refused, `no-transport-permission`.
     public func transportVars(ns: String = ProfileTransport.drawer) async throws -> [String: String] {
         do {
             return try await withPaper(needs: Self.scopeTransport) {
