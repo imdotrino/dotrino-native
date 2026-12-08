@@ -52,10 +52,14 @@ class IdentitySealing(private val profile: Profile, val app: String) {
      * everything leaves this library): a fresh AES-256 message key sealed with [seal] as `k`,
      * and the package of [msg] AES-GCM encrypted with it as `iv`/`ct`.
      */
-    suspend fun sealBinary(msg: JsonObject, recipientEncPubs: List<String>): ByteArray {
+    suspend fun sealBinary(msg: JsonObject, recipientEncPubs: List<String>): ByteArray =
+        sealBinaryPacked(BinPack.pack(msg), recipientEncPubs)
+
+    /** The same with a package already made ([BinPack.pack], with bytes in its area). */
+    suspend fun sealBinaryPacked(packed: ByteArray, recipientEncPubs: List<String>): ByteArray {
         val cek = Crypto.randomBytes(32)
         val k = seal(buildJsonObject { put("cek", Crypto.b64(cek)) }, recipientEncPubs)
-        val (iv, ct) = Crypto.aesGcmSeal(cek, BinPack.pack(msg))
+        val (iv, ct) = Crypto.aesGcmSeal(cek, packed)
         return BinPack.packSealed(k, iv, ct)
     }
 

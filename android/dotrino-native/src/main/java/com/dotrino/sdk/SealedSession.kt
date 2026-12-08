@@ -47,6 +47,8 @@ class SealedSession(
             DirectTransport.IceServer(listOf("stun:global.stun.twilio.com:3478")),
         )
         private const val MAX_BACKOFF_MS = 30_000L
+        /** A sealed part over the direct channel: `DIRECT_PART_BYTES` of `parts.js`, so that sealed it stays under 64 KiB. */
+        const val DIRECT_PART_BYTES = 48 * 1024
     }
 
     class SessionError(message: String, val code: String) : Exception(message)
@@ -429,17 +431,19 @@ class SealedSession(
         }
         val sealed = sealing.sealBinary(payload, keys)
         val d = direct
-        if (d != null && d.sendBinary(token, sealed)) {
-            traffic.peer(false, d.route(token) ?: "webrtc", token, pk, sealed.size)
-            return
+        if (d != null && d.isOpen(token)) {
+            // The direct channel takes up to 64 KiB per message (libwebrtc): what passes
+            // DIRECT_PART_BYTES goes in sealed PARTS (`parts.js`), which every pillar joins.
+            if (sealed.size <= DIRECT_PART_BYTES && d.sendBinary(token, sealed)) {
+                traffic.peer(false, d.route(token) ?: "webrtc", token, pk, sealed.size)
+                return
+            }
+            if (sealed.size > DIRECT_PART_BYTES && sendDirectParts(d, token, payload, keys, pk)) return
         }
         // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
         // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
         if (sealed.size > Mailbox.PROXY_PART_BYTES) {
-            if (d != null && waitDirect(token) && d.sendBinary(token, sealed)) {
-                traffic.peer(false, d.route(token) ?: "webrtc", token, pk, sealed.size)
-                return
-            }
+            if (d != null && waitDirect(token) && sendDirectParts(d, token, payload, keys, pk)) return
             if (transport == null || pk == null) throw Mailbox.needsDirectOrConfig(sealed.size, true)
             sendViaMailbox(pk, payload, sealed.size, keys)
             return
@@ -449,6 +453,25 @@ class SealedSession(
         else c.sendTo(listOf(token), sealed)
         // And try to go direct for the next one, without waiting for anybody.
         d?.upgrade(token)
+    }
+
+    /**
+     * Sends [payload] over the open direct channel in sealed BINARY parts (`splitBinParts` of
+     * `parts.js`: the package of the message cut in slices, each slice the bytes of a part).
+     * False if the channel took none (the caller tries the next road); once one went, a channel
+     * that drops is said (`direct-lost`): the rest cannot go by the proxy without breaking it.
+     */
+    private suspend fun sendDirectParts(d: DirectTransport, token: String, payload: JsonObject, keys: List<String>, pubkey: String?): Boolean {
+        var total = 0
+        directParts(sealing, payload, keys).forEachIndexed { i, sealed ->
+            if (!d.sendBinary(token, sealed)) {
+                if (i == 0) return false
+                throw SessionError("the direct channel dropped in the middle of a message in parts", "direct-lost")
+            }
+            total += sealed.size
+        }
+        traffic.peer(false, d.route(token) ?: "webrtc", token, pubkey, total)
+        return true
     }
 
     /**
@@ -496,5 +519,26 @@ class SealedSession(
             c.helloTo(token)
             return withTimeoutOrNull(timeoutMs) { d.await() }
         } finally { off() }
+    }
+}
+
+/**
+ * [payload] in sealed BINARY parts for the direct channel (`splitBinParts` of `parts.js`): its
+ * package cut in at least two slices of up to [SealedSession.DIRECT_PART_BYTES], each slice the
+ * bytes of a part `{ __dotrino_part: {id, i, n}, d }`, every part sealed on its own.
+ */
+internal suspend fun directParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>): List<ByteArray> {
+    val whole = BinPack.pack(payload)
+    val max = SealedSession.DIRECT_PART_BYTES
+    val n = maxOf(2, (whole.size + max - 1) / max)
+    val size = (whole.size + n - 1) / n
+    val id = Crypto.randomBytes(12).joinToString("") { "%02x".format(it) }
+    return (0 until n).map { i ->
+        val slice = whole.copyOfRange(minOf(whole.size, i * size), minOf(whole.size, (i + 1) * size))
+        val head = JsonObject(mapOf(
+            MessageParts.TAG to JsonObject(mapOf("id" to JsonPrimitive(id), "i" to JsonPrimitive(i), "n" to JsonPrimitive(n))),
+            "d" to BinPack.ref(0, slice.size),
+        ))
+        sealing.sealBinaryPacked(BinPack.pack(head, listOf(slice)), keys)
     }
 }

@@ -187,9 +187,12 @@ class ProxyConnection(
                     return
                 }
                 // The direct road's signalling is a transport control frame: to WebRTC, not the app.
-                if ((payload["t"] as? JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
-                    val d = direct
-                    if (d != null && from != null) d.handleSignal(from, payload)
+                // With no direct road of its own (a `SealedSession` keeps it), it goes on to the
+                // listeners: the session hands it to ITS road. Dropping it here left the session's
+                // WebRTC deaf (the `start` and the SDP never arrived) and nothing ever went direct.
+                val d = direct
+                if (d != null && (payload["t"] as? JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
+                    if (from != null) d.handleSignal(from, payload)
                     return
                 }
                 val inc = Incoming(
