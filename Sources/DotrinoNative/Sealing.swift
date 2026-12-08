@@ -38,9 +38,14 @@ public final class IdentitySealing: @unchecked Sendable {
     /// everything leaves this library): a fresh AES-256 message key sealed with `seal` as `k`, and
     /// the package of `msg` AES-GCM encrypted with it as `iv`/`ct`.
     public func sealBinary(_ msg: JSON, to recipientEncPubs: [String]) throws -> Data {
+        try sealBinary(packed: BinPack.pack(msg), to: recipientEncPubs)
+    }
+
+    /// The same with a package already made (`BinPack.pack`, with bytes in its area).
+    public func sealBinary(packed: Data, to recipientEncPubs: [String]) throws -> Data {
         let cek = Crypto.randomBytes(32)
         let k = try seal(["cek": .string(Crypto.b64(cek))], to: recipientEncPubs)
-        let (iv, ct) = try Crypto.aesGcmSeal(key: cek, plain: BinPack.pack(msg))
+        let (iv, ct) = try Crypto.aesGcmSeal(key: cek, plain: packed)
         return BinPack.packSealed(k: k, iv: iv, ct: ct)
     }
 

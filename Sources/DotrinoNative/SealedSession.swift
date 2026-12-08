@@ -380,6 +380,12 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// The encryption key of an identity, VERIFIED against its signature. Throws with `code`.
     public func encPubOf(_ publickey: String) async throws -> String { try await live().encPubOf(publickey) }
 
+    /// WHERE IS `pubkey` CONNECTED NOW, in this session's app (`ProxyConnection.locate`): its
+    /// token, to send to it BY TOKEN (the road that can go direct), or nil if it is not connected.
+    public func locate(_ pubkey: String, timeout: TimeInterval = 6) async throws -> String? {
+        try await live().locate(pubkey, app: app, timeout: timeout)
+    }
+
     /// Whose this token is, according to its transport greeting (does not authenticate).
     public func pubkeyOfToken(_ token: String) -> String? { lock.withLock { conn }?.pubkeyOfToken(token) }
 
@@ -397,17 +403,19 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         let sealed = try sealing.sealBinary(payload, to: keys)
         let d = lock.withLock { direct }
-        if let d, d.sendBinary(token, sealed) {
-            traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pk, bytes: sealed.count)
-            return
+        if let d, d.isOpen(token) {
+            // The direct channel takes up to 64 KiB per message (libwebrtc): what passes
+            // `directPartBytes` goes in sealed PARTS (`parts.js`), which every pillar joins.
+            if sealed.count <= Self.directPartBytes, d.sendBinary(token, sealed) {
+                traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pk, bytes: sealed.count)
+                return
+            }
+            if sealed.count > Self.directPartBytes, try sendDirectParts(d, token, payload, keys: keys, pubkey: pk) { return }
         }
         // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
         // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
         if sealed.count > Mailbox.proxyPartBytes {
-            if let d, await waitDirect(token), d.sendBinary(token, sealed) {
-                traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pk, bytes: sealed.count)
-                return
-            }
+            if let d, await waitDirect(token), try sendDirectParts(d, token, payload, keys: keys, pubkey: pk) { return }
             guard lock.withLock({ transport }) != nil, let pk else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
             try await sendViaMailbox(pk, payload, size: sealed.count, keys: keys)
             return
@@ -417,6 +425,36 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         else { try c.sendTo([token], body: sealed) }
         // And try to go direct for the next one, without waiting for anybody.
         d?.upgrade(token)
+    }
+
+    /// A sealed part over the direct channel: `DIRECT_PART_BYTES` of `parts.js`, so that sealed
+    /// it stays under the channel's 64 KiB (libwebrtc).
+    static let directPartBytes = 48 * 1024
+
+    /// Sends `payload` over the open direct channel in sealed BINARY parts (`splitBinParts` of
+    /// `parts.js`: the package of the message, cut in slices, each slice the bytes of a part).
+    /// False if the channel took none (the caller tries the next road); once one went, a channel
+    /// that drops is said (`direct-lost`): the rest cannot go by the proxy without breaking it.
+    private func sendDirectParts(_ d: DirectTransport, _ token: String, _ payload: JSON, keys: [String], pubkey: String?) throws -> Bool {
+        let whole = BinPack.pack(payload)
+        // At least two parts (the joiner wants n ≥ 2): a package just under the part size whose
+        // envelope passes it goes in two halves.
+        let n = max(2, (whole.count + Self.directPartBytes - 1) / Self.directPartBytes)
+        let size = (whole.count + n - 1) / n
+        let id = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        var total = 0
+        for i in 0..<n {
+            let slice = whole.subdata(in: (whole.startIndex + i * size)..<(whole.startIndex + min(whole.count, (i + 1) * size)))
+            let head: JSON = [MessageParts.tag: ["id": .string(id), "i": .int(Int64(i)), "n": .int(Int64(n))], "d": BinPack.ref(0, slice.count)]
+            let sealed = try sealing.sealBinary(packed: BinPack.pack(head, [slice]), to: keys)
+            guard d.sendBinary(token, sealed) else {
+                if i == 0 { return false }
+                throw SessionError(description: "the direct channel dropped in the middle of a message in parts", code: "direct-lost")
+            }
+            total += sealed.count
+        }
+        traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pubkey, bytes: total)
+        return true
     }
 
     /// NETWORK STATS: how much came in and went out, per connection, and by which road — what

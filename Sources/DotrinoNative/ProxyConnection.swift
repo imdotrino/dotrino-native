@@ -279,8 +279,11 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
                 return
             }
             // The direct road's signalling is a transport control frame: to WebRTC, not the app.
-            if payload["t"]?.string == rtcTag || payload["t"]?.string == BleWire.tag {
-                if let d = lock.withLock({ direct }), let from = o["from"]?.string { d.handleSignal(from: from, payload) }
+            // With no direct road of its own (a `SealedSession` keeps it), it goes on to the
+            // listeners: the session hands it to ITS road. Dropping it here left the session's
+            // WebRTC deaf (the `start` and the SDP never arrived) and nothing ever went direct.
+            if payload["t"]?.string == rtcTag || payload["t"]?.string == BleWire.tag, let d = lock.withLock({ direct }) {
+                if let from = o["from"]?.string { d.handleSignal(from: from, payload) }
                 return
             }
             let inc = Incoming(from: o["from"]?.string, fromPubkey: o["from_publickey"]?.string, payload: payload,
@@ -411,6 +414,26 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         if to == token { return }
         _ = lock.withLock { helloSent.insert(to) }
         try sendTo([to], ["t": .string(Self.helloTag), "publickey": .string(me), "speaks": .array(Self.speaks.map { .string($0) })])
+    }
+
+    /// WHERE IS `pubkey` CONNECTED NOW: its token, or nil if it does not answer in `timeout`.
+    /// `locate` of the JS client (≥ 0.50.0): a greeting with `ask` goes to that key, real time
+    /// only (`ephemeral`: nothing waits in the queue and nothing rings), to its app `app`; its
+    /// answer is its own greeting, which says its token. Identify first: a greeting with no
+    /// identity says nothing. Whoever is found can then go direct (send to the TOKEN).
+    public func locate(_ pubkey: String, app: String? = nil, timeout: TimeInterval = 6) async throws -> String? {
+        guard let me = lock.withLock({ myPublickey }) else { throw ProxyError("locate: identify first", code: "not-identified") }
+        let found = OneShot<String?>()
+        let off = onEvent { e in
+            if case .peerIdentity(let token, let pk) = e, Delegation.samePubkey(pk, pubkey) { found.finish(.success(token)) }
+        }
+        defer { off() }
+        var header: [String: JSON] = ["to_publickey": [.string(pubkey)], "ephemeral": true]
+        if let app { header["app"] = .string(app) }
+        try sendPayload(header, ["t": .string(Self.helloTag), "publickey": .string(me),
+                                 "speaks": .array(Self.speaks.map { .string($0) }), "ask": true])
+        do { return try await found.wait(timeout: timeout, onTimeout: ProxyError("locate: no answer", code: "timeout")) }
+        catch let e as ProxyError where e.code == "timeout" { return nil }
     }
 
     private var tokenSpeaks: [String: Set<String>] = [:]
