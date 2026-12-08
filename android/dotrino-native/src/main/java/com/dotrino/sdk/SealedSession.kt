@@ -436,6 +436,9 @@ class SealedSession(
     suspend fun requestPairingCode(ttlMs: Long? = null) = live().requestPairingCode(ttlMs)
     suspend fun redeemPairingCode(code: String) = live().redeemPairingCode(code)
 
+    /** Where [pubkey] is connected (only its [app] connection, if given): its token, or null. `locate` of the JS client. */
+    suspend fun locate(pubkey: String, app: String? = null, timeoutMs: Long = 6000): String? = live().locate(pubkey, app, timeoutMs)
+
     /**
      * WHOSE IS THIS TOKEN: greets it and waits for its answer. Redeeming a code gives the
      * address but not the identity. It does not authenticate, and does not need to: what is

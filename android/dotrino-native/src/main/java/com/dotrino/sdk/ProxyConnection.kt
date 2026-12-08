@@ -2,6 +2,7 @@ package com.dotrino.sdk
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -336,6 +337,33 @@ class ProxyConnection(
             put("t", HELLO_TAG); put("publickey", me)
             put("speaks", buildJsonArray { SPEAKS.forEach { add(JsonPrimitive(it)) } })
         })
+    }
+
+    /**
+     * WHERE IS THIS KEY CONNECTED (`locate` of the JS client): greets it by its key, live only
+     * (`ephemeral`: not queued, not rung) and asking for an answer (`ask`), and waits for the
+     * token it answers from. With [app], only that app's connection. null if it did not answer in
+     * [timeoutMs] (not connected, or an old client that already greeted and does not answer).
+     * It is what lets send BY TOKEN — live, able to go up to a direct road — to someone known only
+     * by their key.
+     */
+    suspend fun locate(pubkey: String, app: String? = null, timeoutMs: Long = 6000): String? {
+        val me = myPublickey ?: throw ProxyError("locate: identify first — a greeting with no identity says nothing", "not-identified")
+        val d = CompletableDeferred<String>()
+        val off = onEvent { e -> if (e is Event.PeerIdentity && Delegation.samePubkey(e.publickey, pubkey)) d.complete(e.token) }
+        try {
+            send(buildJsonObject {
+                put("to_publickey", buildJsonArray { add(JsonPrimitive(pubkey)) })
+                put("message", buildJsonObject {
+                    put("t", HELLO_TAG); put("publickey", me)
+                    put("speaks", buildJsonArray { SPEAKS.forEach { add(JsonPrimitive(it)) } })
+                    put("ask", true)
+                }.toString())
+                put("ephemeral", true)
+                if (app != null) put("app", app)
+            })
+            return withTimeoutOrNull(timeoutMs) { d.await() }
+        } finally { off() }
     }
 
     private val tokenSpeaks = ConcurrentHashMap<String, Set<String>>()
