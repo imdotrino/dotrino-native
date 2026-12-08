@@ -41,6 +41,15 @@ class MailboxTest {
         assertArrayEquals(bytes, got)
     }
 
+    @Test fun theDownloadSaysHowMuchHasCome() = runBlocking {
+        val bytes = ByteArray(300_000) { (it % 7).toByte() }
+        val notice = Mailbox.post(source, bytes, "bin", http)
+        val ticks = mutableListOf<Long>()
+        val (_, got) = Mailbox.fetch(notice, http) { ticks.add(it) }
+        assertArrayEquals(bytes, got)
+        assertEquals(notice["size"]!!.jsonPrimitive.content.toLong(), ticks.last())
+    }
+
     @Test fun aBadNoticeOrContentStops() {
         val bytes = "hola".toByteArray()
         val good = runBlocking { Mailbox.post(source, bytes, "json", http) }

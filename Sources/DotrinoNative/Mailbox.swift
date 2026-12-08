@@ -14,6 +14,8 @@ public enum Mailbox {
     public static let proxyPartBytes = 768 * 1024
     /// `DIRECT_WAIT_MS`: how long something big waits for a direct channel before the mailbox.
     public static let directWait: TimeInterval = 10
+    /// The download is counted in blocks of 64 KiB, not bytes (`MAILBOX_PROGRESS_BLOCK` in mailbox.js).
+    public static let progressBlock: Int64 = 64 * 1024
 
     public struct MailboxError: Error, CustomStringConvertible {
         public let description: String
@@ -44,7 +46,10 @@ public enum Mailbox {
     }
 
     /// Downloads what `notice` says and decrypts it, as `(kind, plain)`. Stops if anything does not match.
-    public static func fetch(_ notice: JSON, http: ProfileTransport.Http = ProfileTransport.defaultHttp) async throws -> (String, Data) {
+    /// With `download` it is read as it comes and `onProgress(got)` says how much; without it, `http` all at once.
+    public static func fetch(_ notice: JSON, http: ProfileTransport.Http = ProfileTransport.defaultHttp,
+                             download: ProfileTransport.Download? = nil,
+                             onProgress: @escaping @Sendable (Int64) -> Void = { _ in }) async throws -> (String, Data) {
         guard let get = notice["get"]?.string, let u = URLComponents(string: get), u.scheme == "https", !(u.host ?? "").isEmpty else {
             throw MailboxError("mailbox: the notice has no https URL", code: "mailbox-bad-notice")
         }
@@ -57,7 +62,9 @@ public enum Mailbox {
               let iv = notice["iv"]?.string.flatMap({ Data(base64Encoded: $0) }), iv.count == 12, let nonce = try? AES.GCM.Nonce(data: iv) else {
             throw MailboxError("mailbox: the notice has a bad key", code: "mailbox-bad-notice")
         }
-        let (status, bytes) = try await http("GET", get, [:], nil)
+        let (status, bytes): (Int, Data)
+        if let download { (status, bytes) = try await download(get, size, onProgress) }
+        else { (status, bytes) = try await http("GET", get, [:], nil); onProgress(Int64(bytes.count)) }
         guard (200..<300).contains(status) else { throw MailboxError("mailbox: the download failed (\(status))", code: "mailbox-fetch-failed") }
         guard Int64(bytes.count) == size else { throw MailboxError("mailbox: got \(bytes.count) bytes, the notice said \(size)", code: "mailbox-bad-content") }
         guard Crypto.sha256Hex(bytes) == sha else { throw MailboxError("mailbox: the hash does not match", code: "mailbox-bad-content") }

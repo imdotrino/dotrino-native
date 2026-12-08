@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -118,6 +120,31 @@ class SealedSession(
         transport = t
         turn = t?.let { ProfileTransport.Turn(it, scope, onWarn) }
         if (conn != null) direct?.let { d -> turn?.start(d) }
+    }
+
+    /**
+     * THE PROFILE'S TRANSPORT, the short way: the drawer `transport` of this profile's vault, asked
+     * over this same session (whichever connection it has now). False if this phone is not paired
+     * with a vault: then only STUN, and what passes 768 KB needs a direct channel. Every device of
+     * the account gets the drawer (no permission, 2026-12-07).
+     */
+    fun useProfileTransport(): Boolean {
+        val link = profile.vault ?: return false
+        val who = link.deviceId.ifEmpty { "device" }
+        setTransport(object : ProfileTransport.Source {
+            private var at: ProxyConnection? = null
+            private var src: ProfileTransport.VaultSource? = null
+            @Synchronized private fun current(): ProfileTransport.VaultSource {
+                val c = conn ?: throw ProfileTransport.TransportError("transport: the session is not connected", "offline")
+                src?.takeIf { at === c }?.let { return it }
+                val vault = profile.vaultClient(c, "transport")
+                    ?: throw ProfileTransport.TransportError("transport: this phone is not paired with a vault", "no-vault")
+                return ProfileTransport.VaultSource(vault, who).also { src = it; at = c }
+            }
+            override suspend fun ice() = current().ice()
+            override suspend fun mailbox() = current().mailbox()
+        })
+        return true
     }
 
     /** The last TURN problem (a code), or null: for the network sheet. */
@@ -333,9 +360,25 @@ class SealedSession(
      * out is the message itself (not another notice: that is not followed).
      */
     private suspend fun fetchMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
-        val (kind, plain) = try { Mailbox.fetch(notice, http) } catch (e: Exception) {
+        // WHAT COMES DOWN IS COUNTED TOO ([Arriving]), like the parts: without this a file through the
+        // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
+        val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
+        val id = "mb-" + ((notice["sha256"] as? JsonPrimitive)?.content ?: "").take(16)
+        fun blocks(n: Long) = ((n + Mailbox.PROGRESS_BLOCK - 1) / Mailbox.PROGRESS_BLOCK).toInt()
+        val of = blocks((notice["size"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(1)
+        var last = -1
+        fun progress(got: Long) {
+            val b = blocks(got).coerceAtMost(of)
+            if (b == last || b == of) return
+            last = b
+            arriving(Arriving(inc.from, claimed, sender, id, b, of))
+        }
+        progress(0)
+        val (kind, plain) = try { Mailbox.fetch(notice, http, ::progress) } catch (e: Exception) {
+            arriving(Arriving(inc.from, claimed, sender, id, last.coerceAtLeast(0), of, failed = true))
             onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e); return
         }
+        arriving(Arriving(inc.from, claimed, sender, id, of, of, done = true))
         val payload = try {
             if (kind == "bin") BinPack.unpack(plain).resolved() as? JsonObject
             else kotlinx.serialization.json.Json.parseToJsonElement(String(plain, Charsets.UTF_8)) as? JsonObject

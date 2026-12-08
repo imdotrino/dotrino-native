@@ -40,6 +40,33 @@ public enum ProfileTransport {
         return ((res as? HTTPURLResponse)?.statusCode ?? 0, data)
     }
 
+    /// A GET that says how much has come (`onProgress(got)`), for the «receiving…» of a mailbox
+    /// download. More than `max` bytes stops it.
+    public typealias Download = @Sendable (_ url: String, _ max: Int64, _ onProgress: @escaping @Sendable (Int64) -> Void) async throws -> (Int, Data)
+
+    /// URLSession, read as it comes and counted every 64 KiB.
+    public static let defaultDownload: Download = { url, max, onProgress in
+        guard let u = URL(string: url) else { throw TransportError("bad url", code: "bad-url") }
+        let (stream, res) = try await URLSession.shared.bytes(for: URLRequest(url: u))
+        let status = (res as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { return (status, Data()) }
+        var out = Data()
+        if res.expectedContentLength > 0, res.expectedContentLength <= max { out.reserveCapacity(Int(res.expectedContentLength)) }
+        var chunk = [UInt8](); chunk.reserveCapacity(64 * 1024)
+        for try await b in stream {
+            chunk.append(b)
+            if chunk.count == 64 * 1024 {
+                out.append(contentsOf: chunk); chunk.removeAll(keepingCapacity: true)
+                if Int64(out.count) > max { throw Mailbox.MailboxError("mailbox: got more than the \(max) bytes the notice said", code: "mailbox-bad-content") }
+                onProgress(Int64(out.count))
+            }
+        }
+        out.append(contentsOf: chunk)
+        if Int64(out.count) > max { throw Mailbox.MailboxError("mailbox: got more than the \(max) bytes the notice said", code: "mailbox-bad-content") }
+        onProgress(Int64(out.count))
+        return (status, out)
+    }
+
     /// WHERE THE TRANSPORT COMES FROM: the `transport` option of the JS client. What the app hands
     /// to `SealedSession.setTransport`; `VaultSource` is the one that asks the vault.
     public protocol Source: AnyObject, Sendable {

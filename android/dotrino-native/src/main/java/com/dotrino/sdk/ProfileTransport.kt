@@ -131,16 +131,46 @@ object ProfileTransport {
     }
 
     /** An HTTP call (Cloudflare, the mailbox). Swappable in the tests. */
-    fun interface Http { suspend fun call(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray> }
+    fun interface Http {
+        suspend fun call(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray>
+        /**
+         * A GET that says how much has come (`onProgress(got)`), for the «receiving…» of a mailbox
+         * download. By default all at once; [defaultHttp] reads it in pieces. More than [max] bytes
+         * stops it.
+         */
+        suspend fun download(url: String, max: Long, onProgress: (Long) -> Unit): Pair<Int, ByteArray> =
+            call("GET", url, emptyMap(), null).also { (_, b) -> onProgress(b.size.toLong()) }
+    }
 
     /** OkHttp, off the main thread. */
-    val defaultHttp = Http { method, url, headers, body ->
-        withContext(Dispatchers.IO) {
-            val b = Request.Builder().url(url)
-            headers.forEach { (k, v) -> b.header(k, v) }
-            b.method(method, body?.toRequestBody((headers["Content-Type"] ?: "application/octet-stream").toMediaType()))
-            client.newCall(b.build()).execute().use { r -> r.code to (r.body?.bytes() ?: ByteArray(0)) }
-        }
+    val defaultHttp = object : Http {
+        override suspend fun call(method: String, url: String, headers: Map<String, String>, body: ByteArray?): Pair<Int, ByteArray> =
+            withContext(Dispatchers.IO) {
+                val b = Request.Builder().url(url)
+                headers.forEach { (k, v) -> b.header(k, v) }
+                b.method(method, body?.toRequestBody((headers["Content-Type"] ?: "application/octet-stream").toMediaType()))
+                client.newCall(b.build()).execute().use { r -> r.code to (r.body?.bytes() ?: ByteArray(0)) }
+            }
+
+        override suspend fun download(url: String, max: Long, onProgress: (Long) -> Unit): Pair<Int, ByteArray> =
+            withContext(Dispatchers.IO) {
+                client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                    val src = r.body?.byteStream() ?: return@use r.code to ByteArray(0)
+                    if (r.code !in 200..299) return@use r.code to ByteArray(0)
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    var got = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        got += n
+                        if (got > max) throw Mailbox.MailboxError("mailbox: got more than the $max bytes the notice said", "mailbox-bad-content")
+                        out.write(buf, 0, n)
+                        onProgress(got)
+                    }
+                    r.code to out.toByteArray()
+                }
+            }
     }
     private val client by lazy { OkHttpClient() }
 

@@ -86,6 +86,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     private var turn: ProfileTransport.Turn?
     /// HTTP for the mailbox; swappable in the tests.
     var http: ProfileTransport.Http = ProfileTransport.defaultHttp
+    /// The mailbox download, read as it comes (for «receiving…»); nil = `http`, all at once (tests).
+    var download: ProfileTransport.Download? = ProfileTransport.defaultDownload
 
     /// Plugs in the profile's transport — usually `ProfileTransport.VaultSource` over the account's
     /// `VaultClient`. The `transport` option of the JS client.
@@ -98,6 +100,19 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         if online, let d { lock.withLock { turn }?.start(d) }
     }
+
+    /// THE PROFILE'S TRANSPORT, the short way: the drawer `transport` of this profile's vault, asked
+    /// over this same session (whichever connection it has now). False if this phone is not paired
+    /// with a vault: then only STUN, and what passes 768 KB needs a direct channel. Every device of
+    /// the account gets the drawer (no permission, 2026-12-07).
+    @discardableResult
+    public func useProfileTransport() -> Bool {
+        guard let link = profile.vault else { return false }
+        setTransport(SessionVaultSource(session: self, profile: profile, who: link.deviceId.isEmpty ? "device" : link.deviceId))
+        return true
+    }
+    /// The connection now, for `SessionVaultSource`.
+    fileprivate var currentConn: ProxyConnection? { lock.withLock { conn } }
 
     /// The last TURN problem (a code), or nil: for the network sheet.
     public var turnError: String? { lock.withLock { turn }?.lastError }
@@ -345,10 +360,26 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// it. The notice came sealed: it says who sent it and carries the hash and the key. What comes
     /// out is the message itself (another notice inside is not followed).
     private func fetchMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
+        // WHAT COMES DOWN IS COUNTED TOO (`Arriving`), like the parts: without this a file through the
+        // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
+        let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
+        let id = "mb-" + String((notice["sha256"]?.string ?? "").prefix(16))
+        let block = Mailbox.progressBlock
+        let of = max(1, Int(((notice["size"]?.int ?? 0) + block - 1) / block))
+        let counter = BlockCounter()
+        let from = inc.from
+        let progress: @Sendable (Int64) -> Void = { [weak self] got in
+            let b = min(Int((got + block - 1) / block), of)
+            guard b < of, counter.advance(to: b) else { return }
+            self?.arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: b, of: of))
+        }
+        progress(0)
         let kind: String, plain: Data
-        do { (kind, plain) = try await Mailbox.fetch(notice, http: http) } catch {
+        do { (kind, plain) = try await Mailbox.fetch(notice, http: http, download: download, onProgress: progress) } catch {
+            arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: max(counter.last, 0), of: of, failed: true))
             onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error); return
         }
+        arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: of, of: of, done: true))
         let payload: JSON? = kind == "bin" ? (try? BinPack.unpack(plain))?.resolved() : (try? JSON.parse(plain))
         guard let payload, payload.object != nil, !Mailbox.isNotice(payload) else {
             onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return
@@ -497,4 +528,37 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         return nil
     }
+}
+
+/// The last block said, so a download does not repeat the same «receiving…».
+private final class BlockCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = -1
+    var last: Int { lock.lock(); defer { lock.unlock() }; return value }
+    /// True if `b` is new.
+    func advance(to b: Int) -> Bool { lock.lock(); defer { lock.unlock() }; if b == value { return false }; value = b; return true }
+}
+
+/// The profile's transport asked over the session's connection of the moment (`useProfileTransport`).
+private final class SessionVaultSource: ProfileTransport.Source, @unchecked Sendable {
+    private weak var session: SealedSession?
+    private let profile: Profile
+    private let who: String
+    private let lock = NSLock()
+    private var at: ProxyConnection?
+    private var src: ProfileTransport.VaultSource?
+    init(session: SealedSession, profile: Profile, who: String) { self.session = session; self.profile = profile; self.who = who }
+    private func current() throws -> ProfileTransport.VaultSource {
+        guard let c = session?.currentConn else { throw ProfileTransport.TransportError("transport: the session is not connected", code: "offline") }
+        lock.lock(); defer { lock.unlock() }
+        if let src, at === c { return src }
+        guard let vault = profile.vaultClient(c, id: "transport") else {
+            throw ProfileTransport.TransportError("transport: this phone is not paired with a vault", code: "no-vault")
+        }
+        let s = ProfileTransport.VaultSource(vault: vault, who: who)
+        src = s; at = c
+        return s
+    }
+    func ice() async throws -> ProfileTransport.Ice { try await current().ice() }
+    func mailbox() async throws -> ProfileTransport.MailboxUrls { try await current().mailbox() }
 }

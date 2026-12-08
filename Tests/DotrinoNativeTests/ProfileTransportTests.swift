@@ -107,6 +107,22 @@ final class MailboxTests: XCTestCase {
         XCTAssertEqual(kind, "bin"); XCTAssertEqual(got, bytes)
     }
 
+    func testTheDownloadSaysHowMuchHasCome() async throws {
+        let bytes = Data((0..<300_000).map { UInt8($0 % 7) })
+        let notice = try await Mailbox.post(Src(), bytes, kind: "bin", http: http)
+        let http = self.http
+        let ticks = Ticks()
+        let download: ProfileTransport.Download = { url, _, onProgress in
+            let (s, d) = try await http("GET", url, [:], nil)
+            var i = 0; while i < d.count { i = min(d.count, i + 100_000); onProgress(Int64(i)) }
+            return (s, d)
+        }
+        let (_, got) = try await Mailbox.fetch(notice, http: http, download: download) { ticks.add($0) }
+        XCTAssertEqual(got, bytes)
+        XCTAssertEqual(ticks.all.last, notice["size"]?.int)
+        XCTAssertGreaterThan(ticks.all.count, 1)
+    }
+
     func testABadNoticeOrContentStops() async throws {
         let good = try await Mailbox.post(Src(), Data("hola".utf8), kind: "json", http: http)
         func with(_ k: String, _ v: JSON) -> JSON { var o = good.object!; o[k] = v; return .object(o) }
@@ -128,4 +144,11 @@ final class MailboxTests: XCTestCase {
         XCTAssertEqual(e.code, "needs-direct-or-config")
         XCTAssertTrue(e.description.contains("it works on the same network (direct WebRTC)"))
     }
+}
+
+private final class Ticks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [Int64] = []
+    func add(_ v: Int64) { lock.lock(); list.append(v); lock.unlock() }
+    var all: [Int64] { lock.lock(); defer { lock.unlock() }; return list }
 }

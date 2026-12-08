@@ -23,6 +23,8 @@ object Mailbox {
     const val PROXY_PART_BYTES = 768 * 1024
     /** `DIRECT_WAIT_MS`: how long something big waits for a direct channel before the mailbox. */
     const val DIRECT_WAIT_MS = 10_000L
+    /** The download is counted in blocks of 64 KiB, not bytes: `got * 100` must fit an Int with 512 MB (as `MAILBOX_PROGRESS_BLOCK` in mailbox.js). */
+    const val PROGRESS_BLOCK = 64 * 1024
 
     class MailboxError(message: String, val code: String) : Exception(message)
 
@@ -60,7 +62,7 @@ object Mailbox {
     }
 
     /** Downloads what [notice] says and decrypts it, as `(kind, plain)`. Stops if anything does not match (URL, size, hash, key): nothing half delivered. */
-    suspend fun fetch(notice: JsonObject, http: ProfileTransport.Http = ProfileTransport.defaultHttp): Pair<String, ByteArray> {
+    suspend fun fetch(notice: JsonObject, http: ProfileTransport.Http = ProfileTransport.defaultHttp, onProgress: (Long) -> Unit = {}): Pair<String, ByteArray> {
         fun s(k: String) = (notice[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val get = s("get")
         val url = runCatching { java.net.URI(get) }.getOrNull()
@@ -75,7 +77,7 @@ object Mailbox {
         val key = runCatching { unb64.decode(s("key")) }.getOrNull()
         val iv = runCatching { unb64.decode(s("iv")) }.getOrNull()
         if (key == null || key.size != 32 || iv == null || iv.size != 12) throw MailboxError("mailbox: the notice has a bad key", "mailbox-bad-notice")
-        val (status, bytes) = http.call("GET", get!!, emptyMap(), null)
+        val (status, bytes) = http.download(get!!, size, onProgress)
         if (status !in 200..299) throw MailboxError("mailbox: the download failed ($status)", "mailbox-fetch-failed")
         if (bytes.size.toLong() != size) throw MailboxError("mailbox: got ${bytes.size} bytes, the notice said $size", "mailbox-bad-content")
         if (sha256Hex(bytes) != sha) throw MailboxError("mailbox: the hash does not match", "mailbox-bad-content")
