@@ -69,21 +69,18 @@ struct IdentityWebView: UIViewRepresentable {
     /// The pages an app may open INSIDE (CONVENCIONES §16.5): only these, and each one hides its
     /// payments when it sees `window.DotrinoNative`. A page joins the list only after checking that.
     static let ownHosts: Set<String> = ["profile.dotrino.com", "vault.dotrino.com", "id.dotrino.com"]
-    /// Never opened, not even in Safari: they collect money (App Review 3.1.1 / 2.5.19). Every other
-    /// Dotrino page carries the support coin with Ko-fi when it is not inside the app, so it is not
-    /// opened outside either.
-    static let paymentHosts: Set<String> = ["ko-fi.com", "paypal.com", "paypal.me", "patreon.com", "buymeacoffee.com", "stripe.com", "payphonetodoesposible.com"]
-
     enum Route: Equatable { case inside, safari, blocked }
 
     static func route(_ u: URL, mainFrame: Bool) -> Route {
         if u.scheme == "about" || u.scheme == "blob" || u.scheme == "data" { return .inside }
         guard u.scheme == "https", let h = u.host?.lowercased() else { return .blocked }
         let dotrino = h == "dotrino.com" || h.hasSuffix(".dotrino.com")
-        if paymentHosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) { return .blocked }
         // Iframes of the ecosystem (id, store) load inside; a third-party iframe does not.
         if !mainFrame { return dotrino ? .inside : .blocked }
         if ownHosts.contains(h) { return .inside }
+        // Any other Dotrino page carries the support coin when it is not inside the app: not opened.
+        // The own pages link to nothing that collects money (they see window.DotrinoNative), so
+        // there is no list of those sites here: naming them would put them in the binary.
         return dotrino ? .blocked : .safari
     }
 

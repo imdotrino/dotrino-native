@@ -22,7 +22,7 @@ final class WebSheetNativeFlagTests: XCTestCase {
     }
 
     func testOtherSitesDoNot() {
-        for host in ["ko-fi.com", "evil-dotrino.com", "dotrino.com.example.org"] {
+        for host in ["shop.example", "evil-dotrino.com", "dotrino.com.example.org"] {
             XCTAssertNil(platform(on: host), host)
         }
     }
@@ -47,11 +47,10 @@ final class WebSheetRouteTests: XCTestCase {
     }
 
     func testPaymentsNowhere() {
-        for u in ["https://ko-fi.com/dotrino", "https://www.paypal.com/x", "https://patreon.com/dotrino", "https://names.dotrino.com/",
-                  "https://accounts.dotrino.com/", "https://dotrino.com/", "https://wiki.dotrino.com/", "https://ko-fi.com/x"] {
+        for u in ["https://names.dotrino.com/", "https://accounts.dotrino.com/", "https://dotrino.com/", "https://wiki.dotrino.com/"] {
             XCTAssertEqual(r(u), .blocked, u)
         }
-        XCTAssertEqual(r("https://ko-fi.com/widget", main: false), .blocked)
+        XCTAssertEqual(r("https://shop.example/widget", main: false), .blocked)
         XCTAssertEqual(r("http://profile.dotrino.com/"), .blocked)
     }
 
