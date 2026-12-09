@@ -37,7 +37,7 @@ final class WebSheetNativeFlagTests: XCTestCase {
 
 /// What the web sheet opens inside, in Safari, or nowhere (CONVENCIONES §16.5).
 final class WebSheetRouteTests: XCTestCase {
-    private func r(_ s: String, main: Bool = true) -> IdentityWebView.Route { IdentityWebView.route(URL(string: s)!, mainFrame: main) }
+    private func r(_ s: String, main: Bool = true) -> DotrinoWebRoute.Route { DotrinoWebRoute.route(URL(string: s)!, mainFrame: main) }
 
     func testOwnPagesInside() {
         XCTAssertEqual(r("https://profile.dotrino.com/create"), .inside)
@@ -57,5 +57,14 @@ final class WebSheetRouteTests: XCTestCase {
     func testOtherSitesInSafari() {
         XCTAssertEqual(r("https://github.com/imdotrino/dotrino-songbook/issues"), .safari)
         XCTAssertEqual(r("https://evil.example/x", main: false), .blocked)
+    }
+}
+
+final class WebRouteOwnTests: XCTestCase {
+    func testAnAppPassesItsOwnPages() {
+        let own: Set<String> = DotrinoWebRoute.ownHosts.union(["dotrino.com"])
+        XCTAssertEqual(DotrinoWebRoute.route(URL(string: "https://dotrino.com/")!, mainFrame: true, own: own), .inside)
+        XCTAssertEqual(DotrinoWebRoute.route(URL(string: "https://names.dotrino.com/")!, mainFrame: true, own: own), .blocked)
+        XCTAssertEqual(DotrinoWebRoute.route(URL(string: "https://chess.dotrino.com/")!, mainFrame: true, own: own), .blocked)
     }
 }
