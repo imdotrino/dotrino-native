@@ -34,3 +34,29 @@ final class WebSheetNativeFlagTests: XCTestCase {
         XCTAssertEqual(ctx.evaluateScript("window.DotrinoNative.version()")?.toString(), "0.1.26")
     }
 }
+
+/// What the web sheet opens inside, in Safari, or nowhere (CONVENCIONES §16.5).
+final class WebSheetRouteTests: XCTestCase {
+    private func r(_ s: String, main: Bool = true) -> IdentityWebView.Route { IdentityWebView.route(URL(string: s)!, mainFrame: main) }
+
+    func testOwnPagesInside() {
+        XCTAssertEqual(r("https://profile.dotrino.com/create"), .inside)
+        XCTAssertEqual(r("https://vault.dotrino.com/d"), .inside)
+        XCTAssertEqual(r("https://id.dotrino.com/", main: false), .inside)
+        XCTAssertEqual(r("https://store.dotrino.com/frame", main: false), .inside)
+    }
+
+    func testPaymentsNowhere() {
+        for u in ["https://ko-fi.com/dotrino", "https://www.paypal.com/x", "https://patreon.com/dotrino", "https://names.dotrino.com/",
+                  "https://accounts.dotrino.com/", "https://dotrino.com/", "https://wiki.dotrino.com/", "https://ko-fi.com/x"] {
+            XCTAssertEqual(r(u), .blocked, u)
+        }
+        XCTAssertEqual(r("https://ko-fi.com/widget", main: false), .blocked)
+        XCTAssertEqual(r("http://profile.dotrino.com/"), .blocked)
+    }
+
+    func testOtherSitesInSafari() {
+        XCTAssertEqual(r("https://github.com/imdotrino/dotrino-songbook/issues"), .safari)
+        XCTAssertEqual(r("https://evil.example/x", main: false), .blocked)
+    }
+}

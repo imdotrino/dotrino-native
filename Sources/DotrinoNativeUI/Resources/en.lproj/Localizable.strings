@@ -1,8 +1,7 @@
 /* Los textos de la UI compartida: los mismos que android/dotrino-native/.../dotrino_strings.xml. */
-"dotrino_support_cta" = "Support";
-"dotrino_support_heading" = "Support the project";
-"dotrino_support_message" = "If you find this tool useful, share it or tell us what to improve. The Dotrino ecosystem apps are free. Thank you!";
-"dotrino_support_donate" = "Donate";
+"dotrino_support_cta" = "Share and feedback";
+"dotrino_support_heading" = "Share and feedback";
+"dotrino_support_message" = "If you find it useful, share it or tell us what to improve. Thank you!";
 "dotrino_support_discord" = "Support channel";
 "dotrino_support_bug" = "Report a bug";
 "dotrino_support_share" = "Share";

@@ -66,16 +66,35 @@ struct IdentityWebView: UIViewRepresentable {
         """
     }
 
+    /// The pages an app may open INSIDE (CONVENCIONES §16.5): only these, and each one hides its
+    /// payments when it sees `window.DotrinoNative`. A page joins the list only after checking that.
+    static let ownHosts: Set<String> = ["profile.dotrino.com", "vault.dotrino.com", "id.dotrino.com"]
+    /// Never opened, not even in Safari: they collect money (App Review 3.1.1 / 2.5.19). Every other
+    /// Dotrino page carries the support coin with Ko-fi when it is not inside the app, so it is not
+    /// opened outside either.
+    static let paymentHosts: Set<String> = ["ko-fi.com", "paypal.com", "paypal.me", "patreon.com", "buymeacoffee.com", "stripe.com", "payphonetodoesposible.com"]
+
+    enum Route: Equatable { case inside, safari, blocked }
+
+    static func route(_ u: URL, mainFrame: Bool) -> Route {
+        if u.scheme == "about" || u.scheme == "blob" || u.scheme == "data" { return .inside }
+        guard u.scheme == "https", let h = u.host?.lowercased() else { return .blocked }
+        let dotrino = h == "dotrino.com" || h.hasSuffix(".dotrino.com")
+        if paymentHosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) { return .blocked }
+        // Iframes of the ecosystem (id, store) load inside; a third-party iframe does not.
+        if !mainFrame { return dotrino ? .inside : .blocked }
+        if ownHosts.contains(h) { return .inside }
+        return dotrino ? .blocked : .safari
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        static func inside(_ u: URL?) -> Bool {
-            guard let h = u?.host else { return false }
-            return h == "dotrino.com" || h.hasSuffix(".dotrino.com")
-        }
         func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let u = a.request.url else { decisionHandler(.cancel); return }
-            if u.scheme == "about" || u.scheme == "blob" || u.scheme == "data" || Self.inside(u) { decisionHandler(.allow); return }
-            decisionHandler(.cancel)
-            UIApplication.shared.open(u)
+            switch IdentityWebView.route(u, mainFrame: a.targetFrame?.isMainFrame ?? true) {
+            case .inside: decisionHandler(.allow)
+            case .safari: decisionHandler(.cancel); UIApplication.shared.open(u)
+            case .blocked: decisionHandler(.cancel); print("dotrino-native: web sheet blocked \(u.host ?? u.absoluteString)")
+            }
         }
         /// The camera (scanning a pairing QR), only for the ecosystem's pages.
         func webView(_ w: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,

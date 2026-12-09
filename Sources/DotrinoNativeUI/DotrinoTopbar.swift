@@ -58,13 +58,14 @@ public struct DotrinoTopbar<Actions: View>: View {
 
     public var body: some View {
         HStack(spacing: 10) {
-            Button { openURL(URL(string: "https://dotrino.com/")!) } label: {
-                HStack(spacing: 8) {
-                    (brand?.image ?? Image("DotrinoBrand", bundle: .module))
-                        .resizable().frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 8))
-                    Text(brand?.name ?? "Dotrino").font(.headline).foregroundColor(DotrinoPalette.fg).lineLimit(1)
-                }
+            // The brand is not a link in iOS: dotrino.com in Safari shows the support coin with Ko-fi,
+            // and an iOS app links to nothing that collects money (CONVENCIONES §16.5).
+            HStack(spacing: 8) {
+                (brand?.image ?? Image("DotrinoBrand", bundle: .module))
+                    .resizable().frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 8))
+                Text(brand?.name ?? "Dotrino").font(.headline).foregroundColor(DotrinoPalette.fg).lineLimit(1)
             }
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("topbar-brand")
             Spacer(minLength: 4)
             actions
@@ -103,7 +104,8 @@ public struct DotrinoTopbar<Actions: View>: View {
                 .accessibilityIdentifier("profile-button")
             }
             Button { support = true } label: {
-                Image("DotrinoCoin", bundle: .module).resizable().frame(width: 34, height: 34)
+                Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(DotrinoPalette.accent).frame(width: 34, height: 34)
             }
             .accessibilityLabel(lang.text("dotrino_support_cta", in: .module))
             .accessibilityIdentifier("support-coin")
@@ -227,7 +229,7 @@ public enum DotrinoPalette {
     public static var accent: Color { current.accent }
 }
 
-/// What the coin opens: the same texts and destinations as the `<dotrino-support>` modal.
+/// «Share and give feedback»: the `<dotrino-support>` modal without anything about money (iOS, §16.5).
 private struct SupportSheet: View {
     let repo: String
     let onClose: () -> Void
@@ -238,12 +240,12 @@ private struct SupportSheet: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image("DotrinoCoin", bundle: .module).resizable().frame(width: 72, height: 72)
+            Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 44)).foregroundColor(DotrinoPalette.accent)
             Text(T("dotrino_support_heading")).font(.title3.weight(.bold)).foregroundColor(DotrinoPalette.fg)
             Text(T("dotrino_support_message")).font(.callout).foregroundColor(DotrinoPalette.muted).multilineTextAlignment(.center)
-            // «Donar» (Ko-fi) quitado de iOS el 2026-10-15: App Review (2.1(b)) lo leyó como
-            // contenido de pago, y fuera de In-App Purchase Apple solo admite donaciones a ONG
-            // aprobadas (3.2.2). Temporal: el dueño lo vuelve a poner cuando decida cómo.
+            // In iOS there is nothing about money here, not even a coin (CONVENCIONES §16.5): App Review
+            // rejected the Dotrino app for a «Donate» (2.1(b), 2026-10-15) and Songbook for the coin
+            // of a web page (2.5.19, 2026-12-09). The «Donate» and the coin are gone from the iOS code.
             HStack(spacing: 10) {
                 Link(T("dotrino_support_discord"), destination: Self.discord).frame(maxWidth: .infinity)
                 Link(T("dotrino_support_bug"), destination: URL(string: "https://github.com/\(repo)/issues")!).frame(maxWidth: .infinity)
