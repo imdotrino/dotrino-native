@@ -12,6 +12,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -106,6 +107,9 @@ class DotrinoWebActivity : Activity() {
         // The identity iframe (id.dotrino.com) is "third party" for the WebView: without this it keeps nothing.
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         IdentityWebBridge.install(web, this)
+        // `window.DotrinoNative`: the page knows it runs inside a native app, so `@dotrino/support`
+        // shows nothing that sells (Play Billing; same object as the Dotrino app's).
+        web.addJavascriptInterface(NativeBridge(), "DotrinoNative")
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 if (request.url.host?.matches(INSIDE) == true) return false
@@ -132,6 +136,14 @@ class DotrinoWebActivity : Activity() {
                 } else request.grant(request.resources)
             }
         }
+    }
+
+    /** What the page sees as `window.DotrinoNative`. Navigation never leaves *.dotrino.com. */
+    inner class NativeBridge {
+        @JavascriptInterface fun platform(): String = "android"
+        @JavascriptInterface fun version(): String =
+            runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: ""
+        @JavascriptInterface fun pushToken(): String? = null
     }
 
     @Deprecated("Activity without AndroidX")

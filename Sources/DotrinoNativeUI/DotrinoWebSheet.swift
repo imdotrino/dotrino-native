@@ -41,6 +41,12 @@ struct IdentityWebView: UIViewRepresentable {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
         cfg.allowsInlineMediaPlayback = true
+        // What the page sees as `window.DotrinoNative` (only on *.dotrino.com): it tells the page it runs
+        // inside a native app, so `@dotrino/support` hides «Donate» and anything that sells (App Review
+        // 2.5.19 / 3.1.1, Songbook 0.1.13 rejected on 2026-12-09). Same object as the Dotrino app's.
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        cfg.userContentController.addUserScript(WKUserScript(source: Self.nativeShim(version: version),
+                                                             injectionTime: .atDocumentStart, forMainFrameOnly: false))
         IdentityWebBridge.install(cfg)
         let w = WKWebView(frame: .zero, configuration: cfg)
         w.navigationDelegate = context.coordinator
@@ -50,6 +56,15 @@ struct IdentityWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ w: WKWebView, context: Context) {}
+
+    static func nativeShim(version: String) -> String {
+        let v = version.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "'", with: "")
+        return """
+        if (/(^|\\.)dotrino\\.com$/.test(location.hostname)) {
+          window.DotrinoNative = { platform: function () { return 'ios' }, version: function () { return '\(v)' }, pushToken: function () { return null } }
+        }
+        """
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         static func inside(_ u: URL?) -> Bool {
