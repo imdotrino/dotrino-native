@@ -88,6 +88,8 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     private var listeners: [UUID: (Incoming) -> Void] = [:]
     /// The direct road (`useDirect`), for a connection that no `SealedSession` wraps.
     private var direct: DirectTransport?
+    /// The WebRTC signals over the local network, between members of the record (`enableLanSignals`).
+    private var lan: LanSignals?
     private var turn: ProfileTransport.Turn?
     private var _closed: String?
     public private(set) var token: String?
@@ -168,6 +170,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     }
 
     public func close() {
+        lock.withLock { () -> LanSignals? in let l = lan; lan = nil; return l }?.stop()
         lock.withLock { turn }?.stop()
         ws?.cancel(with: .normalClosure, reason: nil)
         die("closed by us")
@@ -453,13 +456,31 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     // used on its own (the terminal's, which carries `RemoteAgent` sessions) gets it here, the
     // same way: plug the road in, send BY TOKEN, and the first message opens the channel underneath.
 
+    /// THE WEBRTC SIGNALS GO OVER THE LOCAL NETWORK when the other end is a member of the record
+    /// on the same network (proxy-client 0.59.0, `docs/senales-locales.md`): the negotiation does
+    /// not touch the proxy. Anyone else, or a member elsewhere, still goes through the proxy.
+    /// Throws `no-lan` when this network has no UDP; then nothing changes.
+    public func enableLanSignals(keys: DeviceKeys, members: @escaping @Sendable () async -> [LanSignals.Member]) throws {
+        let l = LanSignals(myPub: keys.publickey, keys: keys, members: members, myToken: { [weak self] in self?.token }, app: app,
+                           onSignal: { [weak self] _, fromToken, body in
+                               guard let self, let fromToken else { return }
+                               self.lock.withLock { self.direct }?.handleSignal(from: fromToken, body)
+                           })
+        try l.start()
+        lock.withLock { () -> LanSignals? in let old = lan; lan = l; return old }?.stop()
+    }
+
     /// Plugs in the direct road (`DotrinoNativeWebRTC`). What `sendToOrUpgrade` sends by token
     /// prefers an open channel; what arrives through one is delivered like a proxy message.
     public func useDirect(_ d: DirectTransport) {
         lock.withLock { direct = d }
         d.bind(
             selfToken: { [weak self] in self?.token },
-            signalSend: { [weak self] to, msg in try? self?.sendTo([to], msg) },
+            signalSend: { [weak self] to, msg in
+                guard let self else { return }
+                // A member on this network gets its signals by UDP; the rest, through the proxy.
+                if self.lock.withLock({ self.lan })?.sendSignal(to, msg) != true { try? self.sendTo([to], msg) }
+            },
             deliver: { [weak self, weak d] from, text in
                 guard let self else { return }
                 self.traffic.peer(incoming: true, path: d?.route(from) ?? "webrtc", token: from, pubkey: self.pubkeyOfToken(from), bytes: utf8Length(text))
