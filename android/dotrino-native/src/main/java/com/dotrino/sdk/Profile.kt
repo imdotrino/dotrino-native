@@ -123,6 +123,14 @@ class Profile private constructor(
      */
     val card: JsonObject? get() = acta?.get("card") as? JsonObject
 
+    /** The devices of the acta that have an encryption key: who may pass WebRTC signals with this one over the LAN ([LanSignals]). */
+    internal val lanMembers: List<LanSignals.Member> get() = (acta?.get("members") as? JsonArray).orEmpty().mapNotNull { e ->
+        val m = e as? JsonObject ?: return@mapNotNull null
+        val pub = (m["pub"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val enc = (m["encPub"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (pub == null || enc == null) null else LanSignals.Member(pub, enc)
+    }
+
     /** What the topbar shows of this profile: its name and its avatar, as the web does. */
     fun topbar() = com.dotrino.sdk.ui.DotrinoTopbar.Profile(name, avatarSeed, avatar)
 

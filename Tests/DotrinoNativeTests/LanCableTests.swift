@@ -80,6 +80,15 @@ final class LanCableTests: XCTestCase {
         while !ok() { if Date() > end { throw XCTSkip("timed out") }; Thread.sleep(forTimeInterval: 0.02) }
     }
 
+    /// The acta gives the LAN members: only devices with an encryption key; with no acta, none (useLanSignals stays off).
+    func testProfileGivesTheActaDevicesWithAnEncryptionKey() throws {
+        let a = Soft(name: "A"), b = Soft(name: "B")
+        let acta: JSON = ["members": [["pub": .string(a.publickey), "encPub": .string(a.encPub)], ["pub": .string(b.publickey), "encPub": .string(b.encPub)], ["pub": "C", "encPub": nil]]]
+        XCTAssertEqual(Profile.of(a, acta: acta).lanMembers.map(\.pub), [a.publickey, b.publickey])
+        XCTAssertTrue(Profile.of(a).lanMembers.isEmpty)
+        XCTAssertFalse(SealedSession(urls: ["wss://127.0.0.1:1"], profile: Profile.of(a), app: "test").useLanSignals())
+    }
+
     /// Two members over real UDP: they find each other and a big signal goes in pieces; a stranger sees no one.
     func testMembersFindEachOtherOverRealUdp() throws {
         let port = UInt16(47000 + Int.random(in: 0..<600))

@@ -34,6 +34,18 @@ class LanSignalsTest {
         while (!ok()) { if (System.currentTimeMillis() > end) throw AssertionError("timed out"); Thread.sleep(20) }
     }
 
+    /** The acta gives the LAN members: only devices with an encryption key; with no acta, none (useLanSignals stays off). */
+    @Test fun profileGivesTheActaDevicesWithAnEncryptionKey() {
+        val a = Soft("A"); val b = Soft("B")
+        val acta = kotlinx.serialization.json.Json.parseToJsonElement("""{"members":[
+            {"pub":${kotlinx.serialization.json.JsonPrimitive(a.publickey)},"encPub":${kotlinx.serialization.json.JsonPrimitive(a.encPub)}},
+            {"pub":${kotlinx.serialization.json.JsonPrimitive(b.publickey)},"encPub":${kotlinx.serialization.json.JsonPrimitive(b.encPub)}},
+            {"pub":"C","encPub":null}]}""") as JsonObject
+        assertEquals(listOf(LanSignals.Member(a.publickey, a.encPub), LanSignals.Member(b.publickey, b.encPub)), Profile.of(a, acta).lanMembers)
+        assertTrue(Profile.of(a).lanMembers.isEmpty())
+        assertFalse(SealedSession(listOf("wss://127.0.0.1:1"), Profile.of(a), "test").useLanSignals())
+    }
+
     @Test fun membersFindEachOtherAndPassABigSignalAStrangerSeesNothing() = runBlocking<Unit> {
         val port = 47000 + (Math.random() * 600).toInt()
         val a = Soft("A"); val b = Soft("B"); val x = Soft("X")

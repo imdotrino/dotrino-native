@@ -79,6 +79,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
 
     public var onWarn: (String, Error?) -> Void = { _, _ in }
     private var direct: DirectTransport?
+    private var lan: LanSignals?
     private var push: PushToken?
     /// THE PROFILE'S TRANSPORT: TURN for the direct road and the mailbox. Without it, only STUN,
     /// and what passes 768 KB needs a direct channel.
@@ -142,12 +143,36 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// Plugs in the DIRECT ROAD (`DotrinoNativeWebRTC`): what goes by token prefers an open
     /// channel, and the first message to someone opens one underneath. The profile's TURN
     /// (`setTransport`) is asked after every identify.
+    /// THE WEBRTC SIGNALS GO OVER THE LOCAL NETWORK between devices of this profile's acta
+    /// (proxy-client 0.59.0, `docs/senales-locales.md`): two of them on the same network negotiate
+    /// their direct channel without the proxy; anyone else still signals through the proxy. On iOS
+    /// 14+ multicast leaves the phone only with Apple's `com.apple.developer.networking.multicast`
+    /// entitlement; without it no device is ever seen here and everything signals through the proxy.
+    /// False, with a warning, when there is no acta with another device or no UDP.
+    @discardableResult
+    public func useLanSignals() -> Bool {
+        let me = profile.publickey
+        guard profile.lanMembers.contains(where: { $0.pub != me }) else { return false }
+        let profile = self.profile
+        let l = LanSignals(myPub: me, keys: profile.deviceKeys, members: { profile.lanMembers }, myToken: { [weak self] in self?.token }, app: app,
+                           onSignal: { [weak self] _, fromToken, body in
+                               guard let self, let fromToken else { return }
+                               self.lock.withLock { self.direct }?.handleSignal(from: fromToken, body)
+                           })
+        do { try l.start() } catch { onWarn("no local signals on this network", error); return false }
+        lock.withLock { () -> LanSignals? in let old = lan; lan = l; return old }?.stop()
+        return true
+    }
+
     public func useDirect(_ d: DirectTransport) {
         lock.withLock { direct = d }
         d.bind(
             selfToken: { [weak self] in self?.token },
             signalSend: { [weak self] to, msg in
-                guard let c = self?.lock.withLock({ self?.conn }) else { return }
+                guard let self else { return }
+                // A device of the acta on this network gets its signals by UDP; the rest, through the proxy.
+                if self.lock.withLock({ self.lan })?.sendSignal(to, msg) == true { return }
+                guard let c = self.lock.withLock({ self.conn }) else { return }
                 try? c.sendTo([to], msg)
             },
             deliver: { [weak self, weak d] from, text in
@@ -303,6 +328,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
 
     public func close() {
         DotrinoNetwork.unregister(self)
+        lock.withLock { () -> LanSignals? in let l = lan; lan = nil; return l }?.stop()
         lock.withLock { turn }?.stop()
         lock.withLock { direct }?.closeAll()
         let c: ProxyConnection? = lock.withLock { closed = true; return conn }

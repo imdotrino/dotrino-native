@@ -131,6 +131,14 @@ public final class Profile: @unchecked Sendable {
     /// Others use it to seal to every device and not just this one. Nil without an acta.
     public var card: JSON? { acta?["card"]?.objectValue }
 
+    /// The devices of the acta that have an encryption key: who may pass WebRTC signals with this one over the LAN (`LanSignals`).
+    var lanMembers: [LanSignals.Member] {
+        (acta?["members"]?.array ?? []).compactMap { m in
+            guard let pub = m["pub"]?.string, let enc = m["encPub"]?.string else { return nil }
+            return LanSignals.Member(pub: pub, encPub: enc)
+        }
+    }
+
     public static let current = "dotrino.identity.current"
 
     private static func scoped(_ pid: String, _ k: String) -> String {

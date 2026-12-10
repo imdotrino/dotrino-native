@@ -104,6 +104,7 @@ class SealedSession(
     var onWarn: (String, Throwable?) -> Unit = { _, _ -> }
 
     @Volatile private var direct: DirectTransport? = null
+    @Volatile private var lan: LanSignals? = null
     @Volatile private var pushToken: String? = null
 
     /** THE PROFILE'S TRANSPORT ([ProfileTransport.Source]): TURN for the direct road and the mailbox. Without it, only STUN, and what passes 768 KB needs a direct channel. */
@@ -177,7 +178,8 @@ class SealedSession(
         direct = d
         d.bind(
             selfToken = { conn?.token },
-            signalSend = { to, msg -> runCatching { conn?.sendTo(listOf(to), msg) } },
+            // A device of the acta on this network gets its signals by UDP; the rest, through the proxy.
+            signalSend = { to, msg -> if (lan?.sendSignal(to, msg) != true) runCatching { conn?.sendTo(listOf(to), msg) } },
             deliver = { from, text ->
                 traffic.peer(true, d.route(from) ?: "webrtc", from, conn?.pubkeyOfToken(from), utf8Length(text))
                 val c = conn ?: return@bind
@@ -192,6 +194,27 @@ class SealedSession(
                 scope.launch { deliver(c, inc) }
             },
         )
+    }
+
+    /**
+     * THE WEBRTC SIGNALS GO OVER THE LOCAL NETWORK between devices of this profile's acta
+     * (proxy-client 0.59.0, `docs/senales-locales.md`): two of them on the same network negotiate
+     * their direct channel without the proxy. Anyone else, or a device elsewhere, still signals
+     * through the proxy. Android needs a `WifiManager.MulticastLock` ([acquireMulticast]) and
+     * `CHANGE_WIFI_MULTICAST_STATE`. False, with a warning, when there is no acta with another
+     * device or this network has no UDP: then nothing changes.
+     */
+    fun useLanSignals(acquireMulticast: (() -> (() -> Unit))? = null): Boolean {
+        if (profile.lanMembers.none { it.pub != profile.publickey }) return false
+        val l = LanSignals(
+            myPub = profile.publickey, keys = profile.deviceKeys, members = { profile.lanMembers }, myToken = { conn?.token }, app = app,
+            onSignal = { _, fromToken, body -> if (fromToken != null) direct?.handleSignal(fromToken, body) },
+            acquireMulticast = acquireMulticast,
+        )
+        try { l.start() } catch (e: Exception) { onWarn("no local signals on this network", e); return false }
+        lan?.stop()
+        lan = l
+        return true
     }
 
     fun onMessage(l: (Message) -> Unit): () -> Unit { messageListeners.add(l); return { messageListeners.remove(l) } }
@@ -302,6 +325,7 @@ class SealedSession(
 
     fun close() {
         closed = true
+        lan?.stop()
         turn?.stop()
         DotrinoNetwork.unregister(statsSource)
         runCatching { direct?.closeAll() }
