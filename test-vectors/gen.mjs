@@ -264,6 +264,40 @@ const lan = {
     .map(([kind, data]) => ({ kind, data, txt: LW.txtEntries(kind, data).map(b64) })),
 }
 
+// 7c) EL CABLE DE LA RED LOCAL (dotrino-proxy-client/docs/senales-locales.md): las señales entre
+// miembros del acta (llave de pareja por ECDH, una por sentido) y el canal de emparejar (llave del
+// `sn` de la invitación). Para cada uno: la etiqueta de una ventana fija y un paquete sellado por
+// el pilar que la prueba nativa tiene que abrir, más el cuerpo que lleva.
+const LS = await import(join(pcSrc, 'lan/signals.js'))
+const LI = await import(join(pcSrc, 'lan/invite.js'))
+const lanWin = 2983333
+const lanNow = lanWin * 10 * 60_000 + 1234
+const sigA = await makeDeviceEncKey()
+const sigB = await makeDeviceEncKey()
+const importEncPriv = (jwk) => crypto.subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits'])
+const keysAB = await LS.pairKeys(await importEncPriv(sigA.encPrivateJwk), sigB.encPublickey, 'PUB-A', 'PUB-B')
+const sigBody = { t: 'sig', to: 'PUB-B', n: 1790000000000001, id: 7, i: 0, of: 1, d: '{"type":"rtc","sdp":"v=0 ñ"}' }
+const inv = await LI.inviteKeys('4a6cf2b7dd493b3353374cb0')
+const invBody = { t: 'msg', from: 'a1b2c3d4e5f6', to: '0f1e2d3c4b5a', n: 1790000000000002, id: 'aabbccddeeff', i: 0, of: 1, d: '{"type":"vault.hello"}' }
+const lanWire = {
+  window: lanWin, windowMs: 10 * 60_000, group: LS.GROUP, sigPort: LS.PORT, invitePort: LI.INVITE_PORT,
+  signals: {
+    a: { encPrivateJwk: sigA.encPrivateJwk, encPub: sigA.encPublickey, pub: 'PUB-A' },
+    b: { encPrivateJwk: sigB.encPrivateJwk, encPub: sigB.encPublickey, pub: 'PUB-B' },
+    tagAB: b64(await LS.tagFor(keysAB.send.mac, lanWin)),
+    tagBA: b64(await LS.tagFor(keysAB.recv.mac, lanWin)),
+    packetAB: b64(LS.pack([await LS.sealEntry(keysAB.send, sigBody, lanNow), await LS.sealEntry(keysAB.send, { t: 'hi', pub: 'PUB-A', token: 'TOK', app: null, n: 5 }, lanNow)])),
+    bodies: [sigBody, { t: 'hi', pub: 'PUB-A', token: 'TOK', app: null, n: 5 }],
+  },
+  invite: {
+    sn: '4a6cf2b7dd493b3353374cb0',
+    tagHost: b64(await LS.tagFor(inv.host.mac, lanWin)),
+    tagGuest: b64(await LS.tagFor(inv.guest.mac, lanWin)),
+    packetFromGuest: b64(await LS.sealEntry(inv.guest, invBody, lanNow)),
+    body: invBody,
+  },
+}
+
 // Mensajes grandes en partes (parts.js): un DM con bytes, troceado como lo trocea el pilar, y uno
 // de texto. La prueba nativa los rearma y compara con lo que se mandó.
 const PT = await import(join(pcSrc, 'parts.js'))
@@ -294,6 +328,7 @@ writeFileSync(join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json'), 
   keyid: { publickey: dev.publickey, id: await pubkeyId(dev.publickey), label: await keyLabel(dev.publickey) },
   ble,
   lan,
+  lanWire,
   parts,
 }, null, 2))
 console.log('vectors.json written')

@@ -121,6 +121,8 @@ class ProxyConnection(
     private val tokenPubkeys = ConcurrentHashMap<String, String>()
     /** The direct road ([useDirect]), for a connection that no [SealedSession] wraps. */
     @Volatile private var direct: DirectTransport? = null
+    /** The WebRTC signals over the local network, between members of the record ([enableLanSignals]). */
+    @Volatile private var lan: LanSignals? = null
     private val helloSent = ConcurrentHashMap.newKeySet<String>()
     /** The identity I identified as; the greeting says it. */
     @Volatile var myPublickey: String? = null; private set
@@ -140,7 +142,24 @@ class ProxyConnection(
 
     fun onMessage(l: (Incoming) -> Unit): () -> Unit { listeners.add(l); return { listeners.remove(l) } }
 
-    fun close() { ws?.close(1000, "bye"); die("closed by us") }
+    fun close() { lan?.stop(); lan = null; ws?.close(1000, "bye"); die("closed by us") }
+
+    /**
+     * THE WEBRTC SIGNALS GO OVER THE LOCAL NETWORK when the other end is a member of the record on
+     * the same network (proxy-client 0.59.0, `docs/senales-locales.md`): the negotiation does not
+     * touch the proxy. Anyone else, or a member elsewhere, still goes through the proxy. Throws
+     * when this network has no UDP; then nothing changes.
+     */
+    fun enableLanSignals(keys: DeviceKeys, members: suspend () -> List<LanSignals.Member>, acquireMulticast: (() -> (() -> Unit))? = null) {
+        lan?.stop()
+        val l = LanSignals(
+            myPub = keys.publickey, keys = keys, members = members, myToken = { token }, app = app,
+            onSignal = { _, fromToken, body -> if (fromToken != null) direct?.handleSignal(fromToken, body) },
+            acquireMulticast = acquireMulticast,
+        )
+        l.start()
+        lan = l
+    }
 
     /** Suspends until this connection dies, and says why. */
     suspend fun awaitClosed(): String = ended.await()
@@ -392,7 +411,10 @@ class ProxyConnection(
         direct = d
         d.bind(
             selfToken = { token },
-            signalSend = { to, msg -> runCatching { sendTo(listOf(to), msg) } },
+            signalSend = { to, msg ->
+                // A member on this network gets its signals by UDP; the rest, through the proxy.
+                if (lan?.sendSignal(to, msg) != true) runCatching { sendTo(listOf(to), msg) }
+            },
             deliver = { from, text ->
                 traffic.peer(true, d.route(from) ?: "webrtc", from, pubkeyOfToken(from), utf8Length(text))
                 val payload = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return@bind
