@@ -166,6 +166,11 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         guard profile.lanMembers.contains(where: { $0.pub != me }) else { return false }
         let profile = self.profile
         let l = LanSignals(myPub: me, keys: profile.deviceKeys, members: { profile.lanMembers }, myToken: { [weak self] in self?.token }, app: app,
+                           // A device of the account on this network: ask it now what it keeps for me (the CDN).
+                           onPeer: { [weak self] pub, _, _ in
+                               guard let self else { return }
+                               self.lock.withLock { self.conn }?.cdnAskFound(pub)
+                           },
                            onSignal: { [weak self] _, fromToken, body in
                                guard let self, let fromToken else { return }
                                self.lock.withLock { self.direct }?.handleSignal(from: fromToken, body)
@@ -191,6 +196,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                 self.traffic.peer(incoming: true, path: d?.route(from) ?? "webrtc", token: from,
                                   pubkey: self.lock.withLock({ self.conn })?.pubkeyOfToken(from), bytes: utf8Length(text))
                 guard let c = self.lock.withLock({ self.conn }), let payload = try? JSON.parse(text), payload.object != nil else { return }
+                // The account's CDN: its messages are the transport's, and the rest counts as received.
+                if c.cdnFromDirect(from: from, text: text, bytes: nil, payload: payload) { return }
                 Task { await self.deliver(c, ProxyConnection.Incoming(from: from, fromPubkey: nil, payload: payload)) }
             },
             deliverBinary: { [weak self, weak d] from, data in
@@ -202,6 +209,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                 do { inc = try ProxyConnection.incomingPackage(from: from, fromPubkey: nil, body: data) }
                 catch { self.onWarn("dropped a binary message that does not unpack", error); return }
                 guard let inc else { return }
+                if c.cdnFromDirect(from: from, text: nil, bytes: data, payload: inc.payload) { return }
                 Task { await self.deliver(c, inc) }
             })
     }
@@ -297,6 +305,16 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                         self.lock.withLock { Array(self.eventListeners.values) }.forEach { $0(e) }
                     }
                     c.accountMembers = accountMembers
+                    // The CDN goes by the ladder: over the direct road this session keeps, when open.
+                    c.cdnDirect = ProxyConnection.CdnDirect(
+                        isOpen: { [weak self] t in
+                            guard let self, let d = self.lock.withLock({ self.direct }) else { return false }
+                            return d.isOpen(t)
+                        },
+                        send: { [weak self] t, msg in
+                            guard let self, let d = self.lock.withLock({ self.direct }) else { return false }
+                            return d.sendBinary(t, BinPack.pack(msg))
+                        })
                     try await c.identifyAs(profile.publickey) { try self.profile.signData($0) }
                     lock.withLock { conn = c }
                     do { try await c.announceEncPub(profile.publickey, profile.encPub) { try self.profile.signData($0) } }

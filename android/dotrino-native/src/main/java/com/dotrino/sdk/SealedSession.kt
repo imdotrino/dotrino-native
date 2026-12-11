@@ -196,6 +196,8 @@ class SealedSession(
                 traffic.peer(true, d.route(from) ?: "webrtc", from, conn?.pubkeyOfToken(from), utf8Length(text))
                 val c = conn ?: return@bind
                 val payload = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return@bind
+                // The account's CDN: its messages are the transport's, and the rest counts as received.
+                if (c.cdnFromDirect(from, text, null, payload)) return@bind
                 scope.launch { deliver(c, ProxyConnection.Incoming(from, null, payload)) }
             },
             deliverBinary = { from, bytes ->
@@ -203,6 +205,7 @@ class SealedSession(
                 val c = conn ?: return@bind
                 val inc = try { ProxyConnection.incomingPackage(from, null, bytes) }
                     catch (e: BinPack.BadPack) { onWarn("dropped a binary message that does not unpack (${e.code})", e); null } ?: return@bind
+                if (c.cdnFromDirect(from, null, bytes, inc.payload)) return@bind
                 scope.launch { deliver(c, inc) }
             },
         )
@@ -221,6 +224,8 @@ class SealedSession(
         val l = LanSignals(
             myPub = profile.publickey, keys = profile.deviceKeys, members = { profile.lanMembers }, myToken = { conn?.token }, app = app,
             onSignal = { _, fromToken, body -> if (fromToken != null) direct?.handleSignal(fromToken, body) },
+            // A device of the account on this network: ask it now what it keeps for me (the CDN).
+            onPeer = { pub, _, _ -> conn?.cdnAskFound(pub) },
             acquireMulticast = acquireMulticast,
         )
         try { l.start() } catch (e: Exception) { onWarn("no local signals on this network", e); return false }
@@ -297,6 +302,11 @@ class SealedSession(
                         eventListeners.forEach { runCatching { it(e) } }
                     }
                     c.accountMembers = accountMembers
+                    // The CDN goes by the ladder: over the direct road this session keeps, when open.
+                    c.cdnDirect = object : ProxyConnection.CdnDirect {
+                        override fun isOpen(token: String) = direct?.isOpen(token) == true
+                        override fun send(token: String, msg: JsonObject) = direct?.sendBinary(token, BinPack.pack(msg)) == true
+                    }
                     c.identifyAs(profile.publickey) { profile.signData(it) }
                     conn = c
                     // Without my key announced nobody can seal to me. It is signed by the

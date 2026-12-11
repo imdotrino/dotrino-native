@@ -451,6 +451,63 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
 
     private var _accountMembers: (@Sendable () async throws -> [LanSignals.Member])?
     private let cdnStore = Cdn.Store()
+
+    /// THE DIRECT ROAD for the CDN (proxy-client 0.68.0: the CDN goes by the ladder too). Set by
+    /// `SealedSession`, which keeps the direct road: whether a token has an open channel, and
+    /// sending a CDN message over it (false = there is none; it goes by the proxy).
+    public struct CdnDirect: Sendable {
+        public let isOpen: @Sendable (String) -> Bool
+        public let send: @Sendable (String, JSON) -> Bool
+        public init(isOpen: @escaping @Sendable (String) -> Bool, send: @escaping @Sendable (String, JSON) -> Bool) { self.isOpen = isOpen; self.send = send }
+    }
+    private var _cdnDirect: CdnDirect?
+    public var cdnDirect: CdnDirect? {
+        get { lock.withLock { _cdnDirect } }
+        set { lock.withLock { _cdnDirect = newValue } }
+    }
+    private var cdnFoundAt: [String: Int64] = [:]
+
+    /// The token of `pubkey` with an open direct channel, if any.
+    private func cdnDirectToken(_ pubkey: String) -> String? {
+        guard let d = cdnDirect else { return nil }
+        let pairs = lock.withLock { tokenPubkeys }
+        return pairs.first { Delegation.samePubkey($0.value, pubkey) && d.isOpen($0.key) }?.key
+    }
+
+    /// A CDN message to `token`: over its open direct channel if there is one, else through the proxy.
+    private func cdnToToken(_ token: String, _ msg: JSON) throws {
+        if let d = cdnDirect, d.isOpen(token), d.send(token, msg) { return }
+        try sendTo([token], msg)
+    }
+
+    /// What arrived over a DIRECT channel, before it reaches the app: a CDN message is the
+    /// transport's (handled here, true); anything else counts as received and is kept for my other
+    /// devices if it is also for them (false: on to the app).
+    public func cdnFromDirect(from: String, text: String?, bytes: Data?, payload: JSON?) -> Bool {
+        let fpk = pubkeyOfToken(from)
+        if let payload, payload["t"]?.string == Self.cdnTag { onCdn(from: from, fromPubkey: fpk, payload); return true }
+        guard accountMembers != nil else { return false }
+        if let text { cdnNoteSeen(Self.cdnHash(text: text), fpk); cdnKeepReceived(text: text, bytes: nil, fpk) }
+        else if let bytes { cdnNoteSeen(Self.cdnHash(bytes: bytes), fpk); cdnKeepReceived(text: nil, bytes: bytes, fpk) }
+        return false
+    }
+
+    /// A device of my account just showed up nearby (its `hi` on the local network, sealed with its
+    /// key): ask it NOW what it keeps for me. Its `hi` repeats, so at most once a minute.
+    public func cdnAskFound(_ pub: String) {
+        guard let members = accountMembers, let me = lock.withLock({ myPublickey }), !Delegation.samePubkey(pub, me) else { return }
+        let k = Cdn.recipientKey(pub), now = Int64(Date().timeIntervalSince1970 * 1000)
+        let go: Bool = lock.withLock {
+            if let before = cdnFoundAt[k], now - before < 60_000 { return false }
+            cdnFoundAt[k] = now; return true
+        }
+        guard go else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do { if try await members().contains(where: { Delegation.samePubkey($0.pub, pub) }) { try await self.cdnAsk([pub]) } }
+            catch { self.emit(.cdn(code: "cdn-ask-failed", reason: "\(error)")) }
+        }
+    }
     /// The other devices of my account (the acta's, as in «Your devices»), with their encryption key.
     public var accountMembers: (@Sendable () async throws -> [LanSignals.Member])? {
         get { lock.withLock { _accountMembers } }
@@ -489,7 +546,8 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         let list: [String]
         if let pubs { list = pubs } else if let m = accountMembers { list = try await m().map(\.pub) } else { list = [] }
         for pub in list where !Delegation.samePubkey(pub, me) {
-            try cdnByPubkey(pub, ["t": .string(Self.cdnTag), "op": "ask", "app": app.map { .string($0) } ?? .null], toApp: app)
+            let ask: JSON = ["t": .string(Self.cdnTag), "op": "ask", "app": app.map { .string($0) } ?? .null]
+            if let t = cdnDirectToken(pub) { try cdnToToken(t, ask) } else { try cdnByPubkey(pub, ask, toApp: app) }
         }
     }
 
@@ -517,9 +575,10 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         }
     }
 
-    /// Back to whoever asked: to its token; between two federated proxies there is none, by its key.
+    /// Back to whoever asked, BY THE LADDER: to its token over the open direct channel or the proxy;
+    /// between two federated proxies there is no token: the direct channel with that key, or its key.
     private func cdnBack(_ from: String?, _ pk: String, _ msg: JSON, toApp: String?) throws {
-        if let from { try sendTo([from], msg) } else { try cdnByPubkey(pk, msg, toApp: toApp) }
+        if let t = from ?? cdnDirectToken(pk) { try cdnToToken(t, msg) } else { try cdnByPubkey(pk, msg, toApp: toApp) }
     }
 
     private static func cdnHashes(_ v: JSON?) -> [String]? {

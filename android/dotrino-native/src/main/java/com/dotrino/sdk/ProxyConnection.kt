@@ -391,6 +391,59 @@ class ProxyConnection(
     /** The other devices of my account (the acta's, as in «Your devices»), with their encryption key. */
     @Volatile var accountMembers: (suspend () -> List<LanSignals.Member>)? = null
     private val cdnStore = Cdn.Store()
+
+    /**
+     * THE DIRECT ROAD for the CDN (proxy-client 0.68.0: the CDN goes by the ladder too). Set by
+     * [SealedSession], which keeps the direct road: whether a token has an open channel, and
+     * sending a CDN message over it (false = there is none; it goes by the proxy).
+     */
+    interface CdnDirect { fun isOpen(token: String): Boolean; fun send(token: String, msg: JsonObject): Boolean }
+    @Volatile var cdnDirect: CdnDirect? = null
+
+    /** The token of [pubkey] with an open direct channel, if any. */
+    private fun cdnDirectToken(pubkey: String): String? {
+        val d = cdnDirect ?: return null
+        return tokenPubkeys.entries.firstOrNull { Delegation.samePubkey(it.value, pubkey) && d.isOpen(it.key) }?.key
+    }
+
+    /** A CDN message to [token]: over its open direct channel if there is one, else through the proxy. */
+    private fun cdnToToken(token: String, msg: JsonObject) {
+        if (cdnDirect?.let { it.isOpen(token) && it.send(token, msg) } == true) return
+        send(JsonObject(toTokens(listOf(token)) + ("message" to JsonPrimitive(msg.toString()))))
+    }
+
+    /**
+     * What arrived over a DIRECT channel, before it reaches the app: a CDN message is the
+     * transport's (handled here, true); anything else counts as received and is kept for my other
+     * devices if it is also for them (false: on to the app).
+     */
+    fun cdnFromDirect(from: String, text: String?, bytes: ByteArray?, payload: JsonObject?): Boolean {
+        val fpk = tokenPubkeys[from]
+        if ((payload?.get("t") as? JsonPrimitive)?.content == CDN_TAG) { onCdn(from, fpk, payload!!); return true }
+        if (accountMembers == null) return false
+        if (text != null) { cdnNoteSeen(cdnHash(text), fpk); cdnKeepReceived(text, null, fpk) }
+        else if (bytes != null) { cdnNoteSeen(cdnHash(bytes), fpk); cdnKeepReceived(null, bytes, fpk) }
+        return false
+    }
+
+    private val cdnFoundAt = ConcurrentHashMap<String, Long>()
+    /**
+     * A device of my account just showed up nearby (its `hi` on the local network, sealed with its
+     * key): ask it NOW what it keeps for me. Its `hi` repeats, so at most once a minute.
+     */
+    fun cdnAskFound(pub: String) {
+        val members = accountMembers ?: return
+        val me = myPublickey ?: return
+        if (Delegation.samePubkey(pub, me)) return
+        val k = Cdn.recipientKey(pub); val now = System.currentTimeMillis()
+        val before = cdnFoundAt[k]
+        if (before != null && now - before < 60_000) return
+        cdnFoundAt[k] = now
+        cdnScope.launch {
+            runCatching { if (members().any { Delegation.samePubkey(it.pub, pub) }) cdnAsk(listOf(pub)) }
+                .onFailure { emit(Event.Cdn("cdn-ask-failed", it.message ?: "")) }
+        }
+    }
     private val cdnScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     private val cdnSeen = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val cdnAskSoon = ConcurrentHashMap.newKeySet<String>()
@@ -424,7 +477,9 @@ class ProxyConnection(
         val list = pubs ?: accountMembers?.invoke().orEmpty().map { it.pub }
         for (pub in list) {
             if (Delegation.samePubkey(pub, me)) continue
-            cdnByPubkey(pub, buildJsonObject { put("t", CDN_TAG); put("op", "ask"); put("app", app?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull) }, app)
+            val ask = buildJsonObject { put("t", CDN_TAG); put("op", "ask"); put("app", app?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull) }
+            val t = cdnDirectToken(pub)
+            if (t != null) cdnToToken(t, ask) else cdnByPubkey(pub, ask, app)
         }
     }
 
@@ -449,10 +504,13 @@ class ProxyConnection(
         }
     }
 
-    /** Back to whoever asked: to its token; between two federated proxies there is none, by its key. */
+    /**
+     * Back to whoever asked, BY THE LADDER: to its token over the open direct channel or the proxy;
+     * between two federated proxies there is no token: the direct channel with that key, or its key.
+     */
     private fun cdnBack(from: String?, fromPubkey: String, msg: JsonObject, toApp: String?) {
-        if (from != null) send(JsonObject(toTokens(listOf(from)) + ("message" to JsonPrimitive(msg.toString()))))
-        else cdnByPubkey(fromPubkey, msg, toApp)
+        val t = from ?: cdnDirectToken(fromPubkey)
+        if (t != null) cdnToToken(t, msg) else cdnByPubkey(fromPubkey, msg, toApp)
     }
 
     private val hashRe = Regex("^[0-9a-f]{32}$")
