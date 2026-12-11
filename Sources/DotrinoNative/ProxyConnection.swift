@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct ProxyError: Error, CustomStringConvertible {
     public let description: String
@@ -99,6 +100,19 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     public private(set) var caps: [String]?
 
     public static let helloTag = "__cc_hello__"
+    /// The account's CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): the transport's, never the app's.
+    public static let cdnTag = "__dotrino_cdn__"
+    /// The `app` of an `ask` from a connection with no app of its own.
+    public static let cdnApp = "cdn"
+    public static let cdnMaxHashes = 500
+    private static let cdnSeenMax = 5000
+    private static let cdnConfirmNs: UInt64 = 30_000_000_000
+
+    /// The fingerprint of a wire (docs/cdn-de-la-cuenta.md): sha-256 of `"s" + text` (UTF-8) or of
+    /// `0x62 + bytes`, its first 16 bytes in lowercase hex. The same in JS and Kotlin.
+    public static func cdnHash(text: String) -> String { cdnDigest(Data(("s" + text).utf8)) }
+    public static func cdnHash(bytes: Data) -> String { var d = Data([0x62]); d.append(bytes); return cdnDigest(d) }
+    private static func cdnDigest(_ d: Data) -> String { SHA256.hash(data: d).prefix(16).map { String(format: "%02x", $0) }.joined() }
 
     /// Transport events besides messages: a peer left, a channel changed, a token said whose it is.
     public enum Event: Sendable {
@@ -108,6 +122,8 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         case peerIdentity(token: String, publickey: String)
         /// Something arrived that is not a frame or package this library knows (`bad-frame`, `bad-pack`).
         case undecodable(code: String, reason: String)
+        /// Something about the account's CDN went wrong (`cdn-…`); it is said, not swallowed.
+        case cdn(code: String, reason: String)
     }
     private var eventListeners: [UUID: (Event) -> Void] = [:]
     public func onEvent(_ l: @escaping (Event) -> Void) -> () -> Void {
@@ -241,6 +257,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             let from = o["from"]?.string
             let fromPk = o["from_publickey"]?.string
             traffic.peer(incoming: true, path: "proxy", token: from, pubkey: fromPk ?? from.flatMap { f in lock.withLock { tokenPubkeys[f] } }, bytes: body.count)
+            cdnNoteSeen(Self.cdnHash(bytes: body), fromPk)
             inc = try Self.incomingPackage(from: from, fromPubkey: fromPk, body: body, queued: o["queued"]?.bool ?? false, queuedAt: o["queued_at"]?.int)
         } catch let e as BinPack.BadPack {
             emit(.undecodable(code: e.code, reason: e.description)); return
@@ -265,6 +282,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             }
             connected.finish(.success(t))
         case "message":
+            if case .string(let wire)? = o["message"] { cdnNoteSeen(Self.cdnHash(text: wire), o["from_publickey"]?.string) }
             let payload: JSON?
             switch o["message"] {
             case .object?: payload = o["message"]
@@ -279,6 +297,11 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             // The greeting is the transport's: answered here, it never reaches the app.
             if payload["t"]?.string == Self.helloTag {
                 if let from = o["from"]?.string { onHello(from, payload) }
+                return
+            }
+            // The account's CDN: the transport's too.
+            if payload["t"]?.string == Self.cdnTag {
+                onCdn(from: o["from"]?.string, fromPubkey: o["from_publickey"]?.string, payload)
                 return
             }
             // The direct road's signalling is a transport control frame: to WebRTC, not the app.
@@ -351,7 +374,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     /// The greeting and the direct road's signalling: the JS client only reads them as text.
     private func isControl(_ payload: JSON) -> Bool {
         let t = payload["t"]?.string
-        return t == Self.helloTag || t == rtcTag || t == BleWire.tag
+        return t == Self.helloTag || t == Self.cdnTag || t == rtcTag || t == BleWire.tag
     }
 
     /// A payload to the proxy: control frames as text, everything else as its package.
@@ -405,6 +428,91 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         if let app { msg["app"] = .string(app) }
         try await request(msg)
         lock.withLock { myPublickey = publickey }
+        // The queue was handed over on identifying; NOW ask the account's other devices what they
+        // keep for me (docs/cdn-de-la-cuenta.md), so what came from the queue already counts as had.
+        if lock.withLock({ accountMembers }) != nil {
+            Task { [weak self] in
+                do { try await self?.cdnAsk() } catch { self?.emit(.cdn(code: "cdn-ask-failed", reason: "\(error)")) }
+            }
+        }
+    }
+
+    // MARK: the account's CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md)
+    //
+    // A device that is always on (the terminal, the vault) keeps for 7 days what it sends sealed by
+    // pubkey. This side only ASKS: on identifying, and 30 s after something arrives from a device of
+    // the account (that confirms what I have and brings what got lost on the way). What comes back is
+    // the same wire as the first time, and reaches the listeners the usual way.
+
+    private var _accountMembers: (@Sendable () async throws -> [String])?
+    /// The keys of the other devices of my account (the acta's, as in «Your devices»).
+    public var accountMembers: (@Sendable () async throws -> [String])? {
+        get { lock.withLock { _accountMembers } }
+        set { lock.withLock { _accountMembers = newValue } }
+    }
+    private var cdnSeen: [String] = []
+    private var cdnSeenSet = Set<String>()
+    private var cdnAskSoon = Set<String>()
+
+    private func cdnNoteSeen(_ h: String, _ fromPubkey: String?) {
+        let members: (@Sendable () async throws -> [String])? = lock.withLock {
+            if cdnSeenSet.insert(h).inserted {
+                cdnSeen.append(h)
+                if cdnSeen.count > Self.cdnSeenMax { cdnSeenSet.remove(cdnSeen.removeFirst()) }
+            }
+            return _accountMembers
+        }
+        guard let members, let pk = fromPubkey, !pk.isEmpty, lock.withLock({ cdnAskSoon.insert(pk).inserted }) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.cdnConfirmNs)
+            guard let self else { return }
+            _ = self.lock.withLock { self.cdnAskSoon.remove(pk) }
+            do { if try await members().contains(where: { Delegation.samePubkey($0, pk) }) { try await self.cdnAsk([pk]) } }
+            catch { self.emit(.cdn(code: "cdn-ask-failed", reason: "\(error)")) }
+        }
+    }
+
+    /// A CDN control message by key: as text, live only (if that device is not there, nothing waits).
+    private func cdnByPubkey(_ to: String, _ msg: JSON, toApp: String?) throws {
+        try sendPayload(["to_publickey": [.string(to)], "ephemeral": true, "app": .string(toApp ?? Self.cdnApp)], msg)
+    }
+
+    /// ASK the account's devices (or `pubs`) what they keep for me.
+    public func cdnAsk(_ pubs: [String]? = nil) async throws {
+        guard let me = lock.withLock({ myPublickey }) else { throw ProxyError("cdnAsk: identify first", code: "not-identified") }
+        let list: [String]
+        if let pubs { list = pubs } else if let m = accountMembers { list = try await m() } else { list = [] }
+        for pub in list where !Delegation.samePubkey(pub, me) {
+            try cdnByPubkey(pub, ["t": .string(Self.cdnTag), "op": "ask", "app": app.map { .string($0) } ?? .null], toApp: app)
+        }
+    }
+
+    /// What arrives from the CDN. This side does not keep, so it only answers an `offer`, and only
+    /// from a device of my account: `want` what I did not get, `have` what I did.
+    private func onCdn(from: String?, fromPubkey: String?, _ msg: JSON) {
+        guard let pk = fromPubkey, !pk.isEmpty else { emit(.cdn(code: "cdn-no-sender", reason: "")); return }
+        guard msg["op"]?.string == "offer" else { return }   // `ask` / `reply`: for a device that keeps
+        guard let members = accountMembers else { return }
+        let raw = msg["h"]?.array
+        let hashes = raw?.compactMap(\.string) ?? []
+        guard let raw, raw.count == hashes.count, hashes.count <= Self.cdnMaxHashes,
+              hashes.allSatisfy({ $0.count == 32 && $0.allSatisfy { "0123456789abcdef".contains($0) } }) else {
+            emit(.cdn(code: "cdn-bad-offer", reason: "")); return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                guard try await members().contains(where: { Delegation.samePubkey($0, pk) }) else {
+                    self.emit(.cdn(code: "cdn-not-my-device", reason: "")); return
+                }
+                let seen = self.lock.withLock { self.cdnSeenSet }
+                let reply: JSON = ["t": .string(Self.cdnTag), "op": "reply",
+                                   "want": .array(hashes.filter { !seen.contains($0) }.map { .string($0) }),
+                                   "have": .array(hashes.filter { seen.contains($0) }.map { .string($0) })]
+                // To its token; between two federated proxies there is none: by its key.
+                if let from { try self.sendTo([from], reply) } else { try self.cdnByPubkey(pk, reply, toApp: nil) }
+            } catch { self.emit(.cdn(code: "cdn-reply-failed", reason: "\(error)")) }
+        }
     }
 
     // MARK: the greeting

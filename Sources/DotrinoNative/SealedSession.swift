@@ -65,6 +65,16 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     private let app: String
     private let lock = NSLock()
     private var conn: ProxyConnection?
+    private var _accountMembers: (@Sendable () async throws -> [String])?
+    /// THE ACCOUNT'S CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): the keys of my other
+    /// devices. With them, every connection asks them on identifying what they keep for me (the
+    /// terminal, the vault), and what never arrived comes now. The messenger passes `Friends.ownDevices`.
+    public var accountMembers: (@Sendable () async throws -> [String])? {
+        get { lock.withLock { _accountMembers } }
+        set { lock.withLock { _accountMembers = newValue } }
+    }
+    /// Ask my devices again (e.g. when the app comes back to the foreground).
+    public func cdnAsk() async throws { try await lock.withLock({ conn })?.cdnAsk() }
     private var closed = false
     private var loop: Task<Void, Never>?
     private var urlIndex = 0
@@ -285,6 +295,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                         if case .peerGone(let t, _) = e { self.lock.withLock { self.direct }?.close(t) }
                         self.lock.withLock { Array(self.eventListeners.values) }.forEach { $0(e) }
                     }
+                    c.accountMembers = accountMembers
                     try await c.identifyAs(profile.publickey) { try self.profile.signData($0) }
                     lock.withLock { conn = c }
                     do { try await c.announceEncPub(profile.publickey, profile.encPub) { try self.profile.signData($0) } }

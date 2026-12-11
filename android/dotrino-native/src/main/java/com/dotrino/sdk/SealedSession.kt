@@ -91,6 +91,16 @@ class SealedSession(
     private val statsSource = DotrinoNetwork.Source { networkStats() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var conn: ProxyConnection? = null
+
+    /**
+     * THE ACCOUNT'S CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): the keys of my other
+     * devices. With them, every connection asks them on identifying what they keep for me (the
+     * terminal, the vault), and what never arrived comes now. The messenger passes [Friends.ownDevices].
+     */
+    @Volatile var accountMembers: (suspend () -> List<String>)? = null
+
+    /** Ask my devices again (e.g. when the app comes back to the foreground). */
+    suspend fun cdnAsk() { conn?.cdnAsk() }
     @Volatile private var closed = false
     private var loop: Job? = null
     private var urlIndex = 0
@@ -285,6 +295,7 @@ class SealedSession(
                         if (e is ProxyConnection.Event.PeerGone) runCatching { direct?.close(e.token) }
                         eventListeners.forEach { runCatching { it(e) } }
                     }
+                    c.accountMembers = accountMembers
                     c.identifyAs(profile.publickey) { profile.signData(it) }
                     conn = c
                     // Without my key announced nobody can seal to me. It is signed by the

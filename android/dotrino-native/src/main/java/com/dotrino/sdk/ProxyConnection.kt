@@ -1,6 +1,7 @@
 package com.dotrino.sdk
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -52,6 +53,22 @@ class ProxyConnection(
 
     companion object {
         const val HELLO_TAG = "__cc_hello__"
+        /** The account's CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): the transport's, never the app's. */
+        const val CDN_TAG = "__dotrino_cdn__"
+        /** The `app` of an `ask` from a connection with no app of its own. */
+        const val CDN_APP = "cdn"
+        const val CDN_MAX_HASHES = 500
+        private const val CDN_SEEN_MAX = 5000
+        private const val CDN_CONFIRM_MS = 30_000L
+
+        /**
+         * The fingerprint of a wire (docs/cdn-de-la-cuenta.md): sha-256 of `"s" + text` (UTF-8) or of
+         * `0x62 + bytes`, its first 16 bytes in lowercase hex. The same in JS and Swift.
+         */
+        fun cdnHash(text: String): String = cdnDigest(("s" + text).toByteArray(Charsets.UTF_8))
+        fun cdnHash(bytes: ByteArray): String = cdnDigest(byteArrayOf(0x62) + bytes)
+        private fun cdnDigest(b: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(b).copyOf(16).joinToString("") { "%02x".format(it) }
         /**
          * What this library understands, said in the greeting (`SPEAKS` of the JS client). `binary`:
          * packages and binary frames ([BinPack]); a JS client ≥ 0.36 only sends bytes to whoever
@@ -108,6 +125,8 @@ class ProxyConnection(
         data class Joined(val channel: String, val token: String) : Event()
         data class Left(val channel: String, val token: String) : Event()
         data class PeerIdentity(val token: String, val publickey: String) : Event()
+        /** Something about the account's CDN went wrong ([code]: `cdn-…`); it is said, not swallowed. */
+        data class Cdn(val code: String, val reason: String) : Event()
         /** Something arrived that is not a frame or package this library knows (`bad-frame`, `bad-pack`). */
         data class Undecodable(val code: String, val reason: String) : Event()
     }
@@ -192,6 +211,7 @@ class ProxyConnection(
             }
             "message" -> {
                 val raw = o["message"] ?: return
+                if (raw is JsonPrimitive && raw.isString) cdnNoteSeen(cdnHash(raw.content), o["from_publickey"]?.jsonPrimitive?.content)
                 val payload = when (raw) {
                     is JsonObject -> raw
                     is JsonPrimitive -> try { json.parseToJsonElement(raw.content) as? JsonObject } catch (_: Exception) { null }
@@ -203,6 +223,11 @@ class ProxyConnection(
                 // The greeting is the transport's: it is answered here and never reaches the app.
                 if ((payload["t"] as? JsonPrimitive)?.content == HELLO_TAG) {
                     if (from != null) onHello(from, payload)
+                    return
+                }
+                // The account's CDN: the transport's too.
+                if ((payload["t"] as? JsonPrimitive)?.content == CDN_TAG) {
+                    onCdn(from, o["from_publickey"]?.jsonPrimitive?.content, payload)
                     return
                 }
                 // The direct road's signalling is a transport control frame: to WebRTC, not the app.
@@ -258,6 +283,7 @@ class ProxyConnection(
             val from = o["from"]?.jsonPrimitive?.content
             val fromPubkey = o["from_publickey"]?.jsonPrimitive?.content
             traffic.peer(true, "proxy", from, fromPubkey ?: from?.let { tokenPubkeys[it] }, body.size)
+            cdnNoteSeen(cdnHash(body), fromPubkey)
             incomingPackage(from, fromPubkey, body,
                 queued = o["queued"]?.jsonPrimitive?.content == "true",
                 queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull())
@@ -302,7 +328,7 @@ class ProxyConnection(
 
     /** The greeting and the direct road's signalling: the JS client only reads them as text. */
     private fun isControl(payload: JsonObject): Boolean =
-        (payload["t"] as? JsonPrimitive)?.content.let { it == HELLO_TAG || it == DirectTransport.RTC_TAG || it == BleWire.TAG }
+        (payload["t"] as? JsonPrimitive)?.content.let { it == HELLO_TAG || it == CDN_TAG || it == DirectTransport.RTC_TAG || it == BleWire.TAG }
 
     /** A payload to the proxy: control frames as text, everything else as its package. */
     private fun sendPayload(header: JsonObject, payload: JsonObject) {
@@ -344,6 +370,83 @@ class ProxyConnection(
             if (app != null) put("app", app)
         })
         myPublickey = publickey
+        // The queue was handed over on identifying; NOW ask the account's other devices what they
+        // keep for me (docs/cdn-de-la-cuenta.md), so what came from the queue already counts as had.
+        if (accountMembers != null) cdnScope.launch { runCatching { cdnAsk() }.onFailure { emit(Event.Cdn("cdn-ask-failed", it.message ?: "")) } }
+    }
+
+    // ---------- the account's CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md) ----------
+    //
+    // A device that is always on (the terminal, the vault) keeps for 7 days what it sends sealed by
+    // pubkey. This side only ASKS: on identifying, and 30 s after something arrives from a device of
+    // the account (that confirms what I have and brings what got lost on the way). What comes back is
+    // the same wire as the first time, and reaches the listeners the usual way.
+
+    /** The keys of the other devices of my account (the acta's, as in «Your devices»). */
+    @Volatile var accountMembers: (suspend () -> List<String>)? = null
+    private val cdnScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val cdnSeen = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
+    private val cdnAskSoon = ConcurrentHashMap.newKeySet<String>()
+
+    private fun cdnNoteSeen(h: String, fromPubkey: String?) {
+        synchronized(cdnSeen) {
+            cdnSeen.add(h)
+            if (cdnSeen.size > CDN_SEEN_MAX) cdnSeen.remove(cdnSeen.first())
+        }
+        val members = accountMembers ?: return
+        if (fromPubkey.isNullOrEmpty() || !cdnAskSoon.add(fromPubkey)) return
+        cdnScope.launch {
+            kotlinx.coroutines.delay(CDN_CONFIRM_MS)
+            cdnAskSoon.remove(fromPubkey)
+            runCatching { if (members().any { Delegation.samePubkey(it, fromPubkey) }) cdnAsk(listOf(fromPubkey)) }
+                .onFailure { emit(Event.Cdn("cdn-ask-failed", it.message ?: "")) }
+        }
+    }
+
+    /** A CDN control message by key: as text, live only (if that device is not there, nothing waits). */
+    private fun cdnByPubkey(to: String, msg: JsonObject, toApp: String?) = send(buildJsonObject {
+        put("to_publickey", buildJsonArray { add(JsonPrimitive(to)) })
+        put("message", msg.toString())
+        put("ephemeral", true)
+        put("app", toApp ?: CDN_APP)
+    })
+
+    /** ASK the account's devices (or [pubs]) what they keep for me. */
+    suspend fun cdnAsk(pubs: List<String>? = null) {
+        val me = myPublickey ?: throw ProxyError("cdnAsk: identify first", "not-identified")
+        val list = pubs ?: accountMembers?.invoke().orEmpty()
+        for (pub in list) {
+            if (Delegation.samePubkey(pub, me)) continue
+            cdnByPubkey(pub, buildJsonObject { put("t", CDN_TAG); put("op", "ask"); put("app", app?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull) }, app)
+        }
+    }
+
+    /**
+     * What arrives from the CDN. This side does not keep, so it only answers an `offer`, and only
+     * from a device of my account: `want` what I did not get, `have` what I did.
+     */
+    private fun onCdn(from: String?, fromPubkey: String?, msg: JsonObject) {
+        if (fromPubkey.isNullOrEmpty()) { emit(Event.Cdn("cdn-no-sender", "")); return }
+        if ((msg["op"] as? JsonPrimitive)?.content != "offer") return   // `ask` / `reply`: for a device that keeps
+        val members = accountMembers ?: return
+        val hashes = (msg["h"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        if (hashes == null || hashes.size > CDN_MAX_HASHES || hashes.any { it == null || !Regex("^[0-9a-f]{32}$").matches(it) }) {
+            emit(Event.Cdn("cdn-bad-offer", "")); return
+        }
+        cdnScope.launch {
+            runCatching {
+                if (members().none { Delegation.samePubkey(it, fromPubkey) }) { emit(Event.Cdn("cdn-not-my-device", "")); return@launch }
+                val (have, want) = synchronized(cdnSeen) { hashes.filterNotNull().partition { it in cdnSeen } }
+                val reply = buildJsonObject {
+                    put("t", CDN_TAG); put("op", "reply")
+                    put("want", buildJsonArray { want.forEach { add(JsonPrimitive(it)) } })
+                    put("have", buildJsonArray { have.forEach { add(JsonPrimitive(it)) } })
+                }
+                // To its token; between two federated proxies there is none: by its key.
+                if (from != null) send(JsonObject(toTokens(listOf(from)) + ("message" to JsonPrimitive(reply.toString()))))
+                else cdnByPubkey(fromPubkey, reply, null)
+            }.onFailure { emit(Event.Cdn("cdn-reply-failed", it.message ?: "")) }
+        }
     }
 
     // ---------- the greeting ----------
