@@ -29,6 +29,12 @@ import java.util.concurrent.Executors
  *
  * Everything runs on ONE thread ([exec]): libwebrtc calls back from its own threads, and the
  * negotiation state of a peer must not be touched from two at once.
+ *
+ * NOTHING HERE BLOCKS THE CALLER. Every call into libwebrtc (`DataChannel.send`, `state`,
+ * `getStats`) is a blocking hop to its signaling or network thread, which during a negotiation
+ * is busy for whole seconds: called from the UI thread, it froze Messenger and Terminal while
+ * they negotiated (2026-12-10). So [isOpen] and [route] read volatile copies, and [sendBinary]
+ * queues on [sendExec] (its own thread, so a send never waits behind a negotiation on [exec]).
  */
 class WebRtcDirect(context: Context) : DirectTransport {
     companion object {
@@ -42,6 +48,7 @@ class WebRtcDirect(context: Context) : DirectTransport {
     }
 
     private val exec = Executors.newSingleThreadExecutor { Thread(it, "dotrino-webrtc") }
+    private val sendExec = Executors.newSingleThreadExecutor { Thread(it, "dotrino-webrtc-send") }
     private val factory: PeerConnectionFactory
     private var iceServers: List<DirectTransport.IceServer> = com.dotrino.sdk.SealedSession.DEFAULT_STUN
     private var selfToken: () -> String? = { null }
@@ -65,8 +72,12 @@ class WebRtcDirect(context: Context) : DirectTransport {
         var dc: DataChannel? = null
         var makingOffer = false
         var ignoreOffer = false
-        var negotiating = false
-        var failed = false
+        @Volatile var negotiating = false
+        @Volatile var failed = false
+        /** The channel is OPEN: a copy kept by its observer, so nobody asks libwebrtc (blocking). */
+        @Volatile var open = false
+        /** [onOpen] said once per channel, whichever of the two places sees it open first. */
+        val told = java.util.concurrent.atomic.AtomicBoolean(false)
         /** `direct` or `turn`, from the candidate pair ICE chose; null = not known yet. */
         @Volatile var route: String? = null
         val pending = mutableListOf<IceCandidate>()
@@ -84,24 +95,38 @@ class WebRtcDirect(context: Context) : DirectTransport {
 
     override fun setIceServers(servers: List<DirectTransport.IceServer>) { if (servers.isNotEmpty()) exec.execute { iceServers = servers } }
 
-    override fun isOpen(token: String): Boolean = peers[token]?.dc?.state() == DataChannel.State.OPEN
+    override fun isOpen(token: String): Boolean = peers[token]?.open == true
 
     override fun route(token: String): String? {
         val p = peers[token] ?: return null
-        if (p.dc?.state() == DataChannel.State.OPEN) { probe(p); return p.route ?: "webrtc" }
+        if (p.open) { exec.execute { probe(p) }; return p.route ?: "webrtc" }
         return when { p.failed -> "failed"; p.negotiating -> "connecting"; else -> null }
     }
 
-    /** Asks ICE which pair it chose and notes it in [Peer.route] (the answer comes later). */
+    /** Asks ICE which pair it chose and notes it in [Peer.route] (the answer comes later). On [exec]. */
     private fun probe(p: Peer) {
         val pc = p.pc ?: return
         runCatching { pc.getStats { report -> routeOf(report.statsMap)?.let { p.route = it } } }
     }
 
+    /**
+     * True = queued, in order, on the open channel. If libwebrtc then refuses it (the channel
+     * closed in between, or its buffer is full) it is said (`onWarn`, `direct-send-failed`) and
+     * the channel is closed, so the next message takes the next road.
+     */
     override fun sendBinary(token: String, bytes: ByteArray): Boolean {
-        val dc = peers[token]?.dc ?: return false
-        if (dc.state() != DataChannel.State.OPEN) return false
-        return runCatching { dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true)) }.getOrDefault(false)
+        val p = peers[token] ?: return false
+        val dc = p.dc ?: return false
+        if (!p.open) return false
+        sendExec.execute {
+            val ok = runCatching { dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true)) }.getOrDefault(false)
+            if (!ok) {
+                onWarn("webrtc: a message to $token did not go out (direct-send-failed)", null)
+                p.open = false
+                exec.execute { if (peers[token] === p) { peers.remove(token); runCatching { p.dc?.close() }; runCatching { p.pc?.close() } } }
+            }
+        }
+        return true
     }
 
     override fun upgrade(token: String) = exec.execute { startNegotiation(peer(token)) }
@@ -114,6 +139,7 @@ class WebRtcDirect(context: Context) : DirectTransport {
 
     override fun close(token: String) = exec.execute {
         val p = peers.remove(token) ?: return@execute
+        p.open = false
         runCatching { p.dc?.close() }; runCatching { p.pc?.close() }
     }
 
@@ -229,8 +255,10 @@ class WebRtcDirect(context: Context) : DirectTransport {
         dc.registerObserver(object : DataChannel.Observer {
             override fun onBufferedAmountChange(previous: Long) {}
             override fun onStateChange() {
-                when (dc.state()) {
-                    DataChannel.State.OPEN -> { probe(p); onOpen(p.remote) }
+                val st = dc.state()
+                p.open = st == DataChannel.State.OPEN
+                when (st) {
+                    DataChannel.State.OPEN -> opened(p)
                     // A channel that closes is tried again with the next message (JS: webrtc_close).
                     DataChannel.State.CLOSED -> exec.execute { if (peers[p.remote] === p) { peers.remove(p.remote); runCatching { p.pc?.close() } } }
                     else -> {}
@@ -241,6 +269,14 @@ class WebRtcDirect(context: Context) : DirectTransport {
                 if (b.binary) deliverBinary(p.remote, bytes) else deliver(p.remote, String(bytes, Charsets.UTF_8))
             }
         })
+        // A channel that arrives already open (onDataChannel can come after the opening).
+        if (dc.state() == DataChannel.State.OPEN) { p.open = true; opened(p) }
+    }
+
+    private fun opened(p: Peer) {
+        if (!p.told.compareAndSet(false, true)) return
+        exec.execute { probe(p) }
+        onOpen(p.remote)
     }
 
     private fun fail(p: Peer) { p.failed = true; p.negotiating = false }

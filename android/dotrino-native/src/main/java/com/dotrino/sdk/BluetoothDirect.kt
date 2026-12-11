@@ -26,7 +26,6 @@ import android.os.HandlerThread
 import android.os.ParcelUuid
 import java.security.PrivateKey
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
@@ -76,7 +75,7 @@ class BluetoothDirect(private val context: Context) : DirectTransport {
     private enum class Role { CENTRAL, PERIPHERAL }
 
     private inner class Peer(val token: String) {
-        var state = State.NEW
+        @Volatile var state = State.NEW
         var role: Role? = null
         var eph: PrivateKey? = null
         var key: ByteArray? = null
@@ -100,7 +99,8 @@ class BluetoothDirect(private val context: Context) : DirectTransport {
         var mtu = 23
     }
 
-    private val peers = HashMap<String, Peer>()
+    /** Written only on the BLE thread; read from any (isOpen, route, sendBinary). */
+    private val peers = java.util.concurrent.ConcurrentHashMap<String, Peer>()
     private val centrals = HashMap<String, CentralState>()   // peripheral role, by address
     private val wanted = HashMap<String, Peer>()             // central role: bid → peer
     private val links = HashMap<String, Link>()              // central role, by address
@@ -187,13 +187,13 @@ class BluetoothDirect(private val context: Context) : DirectTransport {
         h.removeCallbacksAndMessages(null)
     }
 
-    private fun <T> onThread(block: () -> T): T {
-        if (android.os.Looper.myLooper() == thread.looper) return block()
-        var r: Result<T>? = null
-        val latch = CountDownLatch(1)
-        h.post { r = runCatching(block); latch.countDown() }
-        latch.await()
-        return r!!.getOrThrow()
+    /**
+     * Runs [block] on the BLE thread and SUSPENDS until it is done. Never a latch: the BLE thread
+     * spends whole seconds inside binder calls (connectGatt, close, scanning), and a caller that
+     * waits blocked — the UI thread, sending — froze the app while it negotiated (2026-12-10).
+     */
+    private suspend fun <T> onBle(block: () -> T): T = kotlinx.coroutines.suspendCancellableCoroutine { c ->
+        h.post { c.resumeWith(runCatching(block)) }
     }
 
     // ---- DirectTransport ----
@@ -204,20 +204,24 @@ class BluetoothDirect(private val context: Context) : DirectTransport {
 
     override fun setIceServers(servers: List<DirectTransport.IceServer>) {}
 
-    override fun isOpen(token: String): Boolean = onThread { peers[token]?.state == State.OPEN }
+    // isOpen / route / sendBinary NEVER WAIT for the BLE thread (they are called from wherever the
+    // app sends, the UI thread included): they read [peers] and the volatile state as they are.
+    override fun isOpen(token: String): Boolean = peers[token]?.state == State.OPEN
 
-    override fun route(token: String): String? = onThread {
+    override fun route(token: String): String? =
         when (peers[token]?.state) {
             null, State.CLOSED -> null
             State.OPEN -> "bluetooth"
             State.FAILED -> "failed"
             else -> "connecting"
         }
-    }
 
-    override fun sendBinary(token: String, bytes: ByteArray): Boolean = onThread {
+    /** True = queued on the open channel, in order (the BLE thread writes it, like any write of the link). */
+    override fun sendBinary(token: String, bytes: ByteArray): Boolean {
         val p = peers[token]
-        if (p == null || p.state != State.OPEN) false else { send(p, BleWire.TYPE_BINARY, bytes); true }
+        if (p == null || p.state != State.OPEN) return false
+        h.post { if (p.state == State.OPEN) send(p, BleWire.TYPE_BINARY, bytes) }
+        return true
     }
 
     override fun upgrade(token: String) {
@@ -286,23 +290,21 @@ class BluetoothDirect(private val context: Context) : DirectTransport {
     /** Puts `{kind, data}` in `beacon` (docs §3) until the returned function is called. Throws `no-bluetooth` without Bluetooth. */
     fun announce(kind: String, data: String): () -> Unit {
         val b = BleWire.encodeBeacon(kind, data)
-        onThread {
-            if (!ready) throw BleWire.WireException("no-bluetooth", "bluetooth: not available here")
-            beacon = b
-        }
+        if (!ready) throw BleWire.WireException("no-bluetooth", "bluetooth: not available here")
+        h.post { beacon = b }
         return { h.post { if (beacon === b) beacon = ByteArray(0) } }
     }
 
     /** What devices around announce with [kind], for [timeoutMs]. Needs no proxy. */
     suspend fun discover(kind: String, timeoutMs: Long = 8000, onFound: ((String) -> Unit)? = null): List<String> {
         val id = Any()
-        onThread {
+        onBle {
             if (!ready) throw BleWire.WireException("no-bluetooth", "bluetooth: not available here")
             sessions[id] = Session(kind, onFound)
             updateScan()
         }
         delay(timeoutMs)
-        return onThread {
+        return onBle {
             val s = sessions.remove(id)
             updateScan()
             s?.found?.toList() ?: emptyList()

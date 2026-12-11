@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -447,7 +448,8 @@ class SealedSession(
      * of the person (theirs + their card). Empty = the one their identity announced, found
      * through the greeting of that token.
      */
-    suspend fun sendSealedTo(token: String, payload: JsonObject, recipientEncPubs: List<String> = emptyList(), peerPubkey: String? = null) {
+    // Main-safe: sealing (ECDH per key) and the sending run on Dispatchers.Default, whoever calls.
+    suspend fun sendSealedTo(token: String, payload: JsonObject, recipientEncPubs: List<String> = emptyList(), peerPubkey: String? = null): Unit = withContext(Dispatchers.Default) {
         val c = live()
         val pk = peerPubkey ?: c.pubkeyOfToken(token)
         val keys = recipientEncPubs.ifEmpty {
@@ -460,17 +462,17 @@ class SealedSession(
             // DIRECT_PART_BYTES goes in sealed PARTS (`parts.js`), which every pillar joins.
             if (sealed.size <= DIRECT_PART_BYTES && d.sendBinary(token, sealed)) {
                 traffic.peer(false, d.route(token) ?: "webrtc", token, pk, sealed.size)
-                return
+                return@withContext
             }
-            if (sealed.size > DIRECT_PART_BYTES && sendDirectParts(d, token, payload, keys, pk)) return
+            if (sealed.size > DIRECT_PART_BYTES && sendDirectParts(d, token, payload, keys, pk)) return@withContext
         }
         // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
         // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
         if (sealed.size > Mailbox.PROXY_PART_BYTES) {
-            if (d != null && waitDirect(token) && sendDirectParts(d, token, payload, keys, pk)) return
+            if (d != null && waitDirect(token) && sendDirectParts(d, token, payload, keys, pk)) return@withContext
             if (transport == null || pk == null) throw Mailbox.needsDirectOrConfig(sealed.size, true)
             sendViaMailbox(pk, payload, sealed.size, keys)
-            return
+            return@withContext
         }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
         if (pk != null) c.sendToOrElse(token, sealed) { c.sendByPubkey(pk, sealed, toApp = app) }
@@ -514,11 +516,11 @@ class SealedSession(
      * than one part (768 KB) cannot wait in the proxy: it goes through the profile's mailbox, and
      * without one it fails with `needs-direct-or-config` (send it by token to go direct).
      */
-    suspend fun sendSealed(pubkey: String, payload: JsonObject, recipientEncPubs: List<String> = emptyList(), quiet: Boolean = false) {
+    suspend fun sendSealed(pubkey: String, payload: JsonObject, recipientEncPubs: List<String> = emptyList(), quiet: Boolean = false): Unit = withContext(Dispatchers.Default) {
         val c = live()
         val keys = recipientEncPubs.ifEmpty { listOf(c.encPubOf(pubkey)) }
         val sealed = sealing.sealBinary(payload, keys)
-        if (sealed.size > Mailbox.PROXY_PART_BYTES) { sendViaMailbox(pubkey, payload, sealed.size, keys); return }
+        if (sealed.size > Mailbox.PROXY_PART_BYTES) { sendViaMailbox(pubkey, payload, sealed.size, keys); return@withContext }
         // To the SAME app on their side (messenger → messenger): their other apps share the key.
         c.sendByPubkey(pubkey, sealed, quiet, toApp = app)
     }
