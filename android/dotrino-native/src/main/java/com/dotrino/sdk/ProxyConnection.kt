@@ -211,7 +211,11 @@ class ProxyConnection(
             }
             "message" -> {
                 val raw = o["message"] ?: return
-                if (raw is JsonPrimitive && raw.isString) cdnNoteSeen(cdnHash(raw.content), o["from_publickey"]?.jsonPrimitive?.content)
+                if (raw is JsonPrimitive && raw.isString) {
+                    val fpk = o["from_publickey"]?.jsonPrimitive?.content
+                    cdnNoteSeen(cdnHash(raw.content), fpk)
+                    cdnKeepReceived(raw.content, null, fpk)
+                }
                 val payload = when (raw) {
                     is JsonObject -> raw
                     is JsonPrimitive -> try { json.parseToJsonElement(raw.content) as? JsonObject } catch (_: Exception) { null }
@@ -284,6 +288,7 @@ class ProxyConnection(
             val fromPubkey = o["from_publickey"]?.jsonPrimitive?.content
             traffic.peer(true, "proxy", from, fromPubkey ?: from?.let { tokenPubkeys[it] }, body.size)
             cdnNoteSeen(cdnHash(body), fromPubkey)
+            cdnKeepReceived(null, body, fromPubkey)
             incomingPackage(from, fromPubkey, body,
                 queued = o["queued"]?.jsonPrimitive?.content == "true",
                 queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull())
@@ -378,12 +383,14 @@ class ProxyConnection(
     // ---------- the account's CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md) ----------
     //
     // A device that is always on (the terminal, the vault) keeps for 7 days what it sends sealed by
-    // pubkey. This side only ASKS: on identifying, and 30 s after something arrives from a device of
-    // the account (that confirms what I have and brings what got lost on the way). What comes back is
-    // the same wire as the first time, and reaches the listeners the usual way.
+    // pubkey. This side ASKS: on identifying, and 30 s after something arrives from a device of the
+    // account (that confirms what I have and brings what got lost on the way). And it KEEPS, in memory
+    // ([Cdn]), what arrives sealed also for another device of the account (0.70.0): two apps open are
+    // the CDN of each other. What it keeps it hands over inside an `item`, with who sent it.
 
-    /** The keys of the other devices of my account (the acta's, as in «Your devices»). */
-    @Volatile var accountMembers: (suspend () -> List<String>)? = null
+    /** The other devices of my account (the acta's, as in «Your devices»), with their encryption key. */
+    @Volatile var accountMembers: (suspend () -> List<LanSignals.Member>)? = null
+    private val cdnStore = Cdn.Store()
     private val cdnScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     private val cdnSeen = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val cdnAskSoon = ConcurrentHashMap.newKeySet<String>()
@@ -398,7 +405,7 @@ class ProxyConnection(
         cdnScope.launch {
             kotlinx.coroutines.delay(CDN_CONFIRM_MS)
             cdnAskSoon.remove(fromPubkey)
-            runCatching { if (members().any { Delegation.samePubkey(it, fromPubkey) }) cdnAsk(listOf(fromPubkey)) }
+            runCatching { if (members().any { Delegation.samePubkey(it.pub, fromPubkey) }) cdnAsk(listOf(fromPubkey)) }
                 .onFailure { emit(Event.Cdn("cdn-ask-failed", it.message ?: "")) }
         }
     }
@@ -414,7 +421,7 @@ class ProxyConnection(
     /** ASK the account's devices (or [pubs]) what they keep for me. */
     suspend fun cdnAsk(pubs: List<String>? = null) {
         val me = myPublickey ?: throw ProxyError("cdnAsk: identify first", "not-identified")
-        val list = pubs ?: accountMembers?.invoke().orEmpty()
+        val list = pubs ?: accountMembers?.invoke().orEmpty().map { it.pub }
         for (pub in list) {
             if (Delegation.samePubkey(pub, me)) continue
             cdnByPubkey(pub, buildJsonObject { put("t", CDN_TAG); put("op", "ask"); put("app", app?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull) }, app)
@@ -422,30 +429,110 @@ class ProxyConnection(
     }
 
     /**
-     * What arrives from the CDN. This side does not keep, so it only answers an `offer`, and only
-     * from a device of my account: `want` what I did not get, `have` what I did.
+     * KEEP what arrived ([text] or [bytes], as it came) for the account's devices it is also sealed
+     * for: only those whose encryption key is in the envelope's `wrap`, never for the one that sent
+     * it. Behind the scenes: the message already reached the app.
+     */
+    private fun cdnKeepReceived(text: String?, bytes: ByteArray?, fromPubkey: String?) {
+        val members = accountMembers ?: return
+        if (fromPubkey.isNullOrEmpty()) return
+        if ((text?.toByteArray(Charsets.UTF_8)?.size ?: bytes?.size ?: return) > Cdn.RELAY_MAX_BYTES) return
+        val wrapped = (if (text != null) Cdn.sealedFor(text) else Cdn.sealedFor(bytes!!)) ?: return
+        val ts = System.currentTimeMillis()
+        cdnScope.launch {
+            runCatching {
+                val to = members().filter { !Delegation.samePubkey(it.pub, fromPubkey) && Cdn.wrapKeyOf(it.encPub) in wrapped }
+                if (to.isEmpty()) return@launch
+                val h = if (text != null) cdnHash(text) else cdnHash(bytes!!)
+                for (m in to) cdnStore.put(Cdn.Kept(h, Cdn.recipientKey(m.pub), app, ts, text, bytes, fromPubkey))
+            }.onFailure { emit(Event.Cdn("cdn-keep-failed", it.message ?: "")) }
+        }
+    }
+
+    /** Back to whoever asked: to its token; between two federated proxies there is none, by its key. */
+    private fun cdnBack(from: String?, fromPubkey: String, msg: JsonObject, toApp: String?) {
+        if (from != null) send(JsonObject(toTokens(listOf(from)) + ("message" to JsonPrimitive(msg.toString()))))
+        else cdnByPubkey(fromPubkey, msg, toApp)
+    }
+
+    private val hashRe = Regex("^[0-9a-f]{32}$")
+    private fun hashesOf(v: kotlinx.serialization.json.JsonElement?): List<String>? {
+        val l = (v as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        if (l == null || l.size > CDN_MAX_HASHES || l.any { it == null || !hashRe.matches(it) }) return null
+        return l.filterNotNull()
+    }
+
+    /**
+     * What arrives from the CDN. `ask`: what I keep for whoever asks (the proxy says who, signed).
+     * `offer`, only from a device of my account: `want` what I did not get, `have` what I did.
+     * `reply`: what it has is forgotten, what it lacks is handed over. `item`: what another device of
+     * my account kept for me, to the listeners with who sent it.
      */
     private fun onCdn(from: String?, fromPubkey: String?, msg: JsonObject) {
         if (fromPubkey.isNullOrEmpty()) { emit(Event.Cdn("cdn-no-sender", "")); return }
-        if ((msg["op"] as? JsonPrimitive)?.content != "offer") return   // `ask` / `reply`: for a device that keeps
         val members = accountMembers ?: return
-        val hashes = (msg["h"] as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-        if (hashes == null || hashes.size > CDN_MAX_HASHES || hashes.any { it == null || !Regex("^[0-9a-f]{32}$").matches(it) }) {
-            emit(Event.Cdn("cdn-bad-offer", "")); return
-        }
+        val op = (msg["op"] as? JsonPrimitive)?.content
         cdnScope.launch {
             runCatching {
-                if (members().none { Delegation.samePubkey(it, fromPubkey) }) { emit(Event.Cdn("cdn-not-my-device", "")); return@launch }
-                val (have, want) = synchronized(cdnSeen) { hashes.filterNotNull().partition { it in cdnSeen } }
-                val reply = buildJsonObject {
-                    put("t", CDN_TAG); put("op", "reply")
-                    put("want", buildJsonArray { want.forEach { add(JsonPrimitive(it)) } })
-                    put("have", buildJsonArray { have.forEach { add(JsonPrimitive(it)) } })
+                when (op) {
+                    "ask" -> {
+                        val askApp = (msg["app"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        cdnStore.list(Cdn.recipientKey(fromPubkey), askApp).chunked(CDN_MAX_HASHES).forEach { hs ->
+                            cdnBack(from, fromPubkey, buildJsonObject {
+                                put("t", CDN_TAG); put("op", "offer")
+                                put("h", buildJsonArray { hs.forEach { add(JsonPrimitive(it)) } })
+                            }, askApp)
+                        }
+                    }
+                    "offer" -> {
+                        val hashes = hashesOf(msg["h"]) ?: run { emit(Event.Cdn("cdn-bad-offer", "")); return@launch }
+                        if (members().none { Delegation.samePubkey(it.pub, fromPubkey) }) { emit(Event.Cdn("cdn-not-my-device", "")); return@launch }
+                        val (have, want) = synchronized(cdnSeen) { hashes.partition { it in cdnSeen } }
+                        cdnBack(from, fromPubkey, buildJsonObject {
+                            put("t", CDN_TAG); put("op", "reply")
+                            put("want", buildJsonArray { want.forEach { add(JsonPrimitive(it)) } })
+                            put("have", buildJsonArray { have.forEach { add(JsonPrimitive(it)) } })
+                        }, app)
+                    }
+                    "reply" -> {
+                        val want = hashesOf(msg["want"]); val have = hashesOf(msg["have"])
+                        if (want == null || have == null) { emit(Event.Cdn("cdn-bad-reply", "")); return@launch }
+                        val to = Cdn.recipientKey(fromPubkey)
+                        cdnStore.drop(to, have)
+                        for (h in want) {
+                            val k = cdnStore.get(to, h) ?: continue
+                            cdnBack(from, fromPubkey, buildJsonObject {
+                                put("t", CDN_TAG); put("op", "item"); put("from", k.from)
+                                put("app", k.app?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+                                if (k.text != null) put("w", k.text) else put("b", BleWire.b64u(k.bytes!!))
+                            }, k.app)
+                        }
+                    }
+                    "item" -> {
+                        if (members().none { Delegation.samePubkey(it.pub, fromPubkey) }) { emit(Event.Cdn("cdn-not-my-device", "")); return@launch }
+                        val sender = (msg["from"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        val w = (msg["w"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        val b = (msg["b"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        if (sender.isNullOrEmpty() || (w == null && b == null)) { emit(Event.Cdn("cdn-bad-item", "")); return@launch }
+                        val bytes = b?.let { runCatching { BleWire.unb64u(it) }.getOrNull() ?: run { emit(Event.Cdn("cdn-bad-item", "")); return@launch } }
+                        val h = if (w != null) cdnHash(w) else cdnHash(bytes!!)
+                        val fresh = synchronized(cdnSeen) {
+                            cdnSeen.add(h).also { if (cdnSeen.size > CDN_SEEN_MAX) cdnSeen.remove(cdnSeen.first()) }
+                        }
+                        if (!fresh) return@launch
+                        val inc = if (w != null) {
+                            val payload = try { json.parseToJsonElement(w) as? JsonObject } catch (_: Exception) { null }
+                                ?: run { emit(Event.Cdn("cdn-bad-item", "")); return@launch }
+                            Incoming(null, sender, payload, queued = true)
+                        } else {
+                            try { incomingPackage(null, sender, bytes!!, queued = true) } catch (e: BinPack.BadPack) { emit(Event.Undecodable(e.code, e.message ?: "")); null }
+                                ?: return@launch
+                        }
+                        listeners.forEach { runCatching { it(inc) } }
+                    }
+                    else -> emit(Event.Cdn("cdn-unknown-op", op ?: ""))
                 }
-                // To its token; between two federated proxies there is none: by its key.
-                if (from != null) send(JsonObject(toTokens(listOf(from)) + ("message" to JsonPrimitive(reply.toString()))))
-                else cdnByPubkey(fromPubkey, reply, null)
-            }.onFailure { emit(Event.Cdn("cdn-reply-failed", it.message ?: "")) }
+            }.onFailure { emit(Event.Cdn("cdn-failed", it.message ?: "")) }
         }
     }
 

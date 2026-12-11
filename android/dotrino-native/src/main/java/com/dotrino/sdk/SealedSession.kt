@@ -93,11 +93,12 @@ class SealedSession(
     @Volatile private var conn: ProxyConnection? = null
 
     /**
-     * THE ACCOUNT'S CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): the keys of my other
-     * devices. With them, every connection asks them on identifying what they keep for me (the
-     * terminal, the vault), and what never arrived comes now. The messenger passes [Friends.ownDevices].
+     * THE ACCOUNT'S CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): my other devices, with
+     * their encryption key. With them, every connection asks them on identifying what they keep for
+     * me (the terminal, the vault, another app open), and what never arrived comes now; and it keeps,
+     * while it lives, what arrives also for them. The messenger passes [Friends.ownDevices].
      */
-    @Volatile var accountMembers: (suspend () -> List<String>)? = null
+    @Volatile var accountMembers: (suspend () -> List<LanSignals.Member>)? = null
 
     /** Ask my devices again (e.g. when the app comes back to the foreground). */
     suspend fun cdnAsk() { conn?.cdnAsk() }
