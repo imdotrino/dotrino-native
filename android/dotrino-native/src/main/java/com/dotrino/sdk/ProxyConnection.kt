@@ -28,8 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * EVERY MESSAGE LEAVES BINARY (0.42.0): a binary frame whose body is the package of the payload
  * ([BinPack]), or a binary sealed envelope. Only the transport's control frames that the JS
- * client reads as text — the greeting and the direct road's signalling — stay text. A proxy
- * without binary frames (websocket-proxy < 1.6.0) gets nothing: `no-binary-support`, said.
+ * client reads as text — the greeting and the direct road's signalling — stay text. The whole
+ * network speaks binary, so nothing asks the proxy first.
  *
  * It does not reconnect by itself: whoever owns it (one per account, while the approvals
  * screen is open) decides what a dropped connection means. A dead socket fails every
@@ -283,9 +283,6 @@ class ProxyConnection(
     /** A message: [header] is the frame without `message`, [body] the package that goes raw. */
     private fun sendBinary(header: JsonObject, body: ByteArray) {
         val w = socket()
-        if (caps?.contains("binary") != true) {
-            throw ProxyError("this proxy does not take binary frames (it needs websocket-proxy >= 1.6.0)", "no-binary-support")
-        }
         val frame = BinPack.encodeFrame(header, body)
         if (!w.send(okio.ByteString.of(*frame))) throw ProxyError("could not send: socket closing", "disconnected")
         traffic.frame(false, frame.size)

@@ -42,8 +42,8 @@ final class OneShot<T>: @unchecked Sendable {
 ///
 /// EVERY MESSAGE LEAVES BINARY (0.42.0): a binary frame whose body is the package of the payload
 /// (`BinPack`), or a binary sealed envelope. Only the transport's control frames that the JS client
-/// reads as text — the greeting and the direct road's signalling — stay text. A proxy without
-/// binary frames (websocket-proxy < 1.6.0) gets nothing: `no-binary-support`, said.
+/// reads as text — the greeting and the direct road's signalling — stay text. The whole network
+/// speaks binary, so nothing asks the proxy first.
 ///
 /// It does not reconnect by itself: whoever owns it (one per account, while the requests
 /// screen is open) decides what a dropped connection means. A dead socket fails every
@@ -342,9 +342,6 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     /// A message: `header` is the frame without `message`, `body` the package that goes raw.
     private func sendBinary(_ header: JSON, _ body: Data) throws {
         let t = try socket()
-        guard caps?.contains("binary") == true else {
-            throw ProxyError("this proxy does not take binary frames (it needs websocket-proxy >= 1.6.0)", code: "no-binary-support")
-        }
         let frame = BinPack.encodeFrame(header, body)
         t.send(.data(frame)) { [weak self] e in if let e { self?.die("send: \(e.localizedDescription)") } }
         traffic.frame(incoming: false, bytes: frame.count)
