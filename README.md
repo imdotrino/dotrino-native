@@ -171,6 +171,12 @@ en JS: `compareAnchor` de `@dotrino/vault` (`lib/src/core/logAnchor.js`).
 **No hace el emparejamiento.** El alta la hace el pilar JS de siempre (la consola, con
 `enrollDevice` y un firmador externo), firmando con la llave del chip.
 
+## Versiones
+
+Las apps nativas usan este repo como submódulo en `../native`, por tag (`vX.Y.Z`). No es un
+paquete de npm: `dotrino.json` declara que sus tags no publican nada, y la forja solo comprueba
+la firma del tag.
+
 ## Pruebas
 
 ```sh
