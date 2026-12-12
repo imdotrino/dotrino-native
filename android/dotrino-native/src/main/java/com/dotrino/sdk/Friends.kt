@@ -107,6 +107,7 @@ class Friends(
     companion object {
         const val REQUEST = "CONTACT_REQUEST"
         const val ACCEPT = "CONTACT_ACCEPT"
+        private const val CATCH_UP_EVERY = 60_000L
         const val REQUEST_TTL = 24 * 60 * 60 * 1000L
         private const val KV_REQUESTS = "requests"
         private val json = Json { ignoreUnknownKeys = true }
@@ -396,7 +397,7 @@ class Friends(
      * Igual que `ownDevices` de `@dotrino/profile/friends` ≥ 0.22.2.
      */
     suspend fun ownDevices(): List<OwnDevice> {
-        val members = (ownActa()?.get("members") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val members = ((newerActa ?: ownActa())?.get("members") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         val masters = members.filter { str(it, "cn") == "vault" }.mapNotNull { str(it, "vault") }
         return members.mapNotNull { m ->
             val pub = str(m, "pub") ?: return@mapNotNull null
@@ -405,6 +406,36 @@ class Friends(
             if (sameKey(pub, profile.publickey) || masters.any { sameKey(it, pub) }) return@mapNotNull null
             OwnDevice(pub, str(m, "label")?.takeIf { it.isNotEmpty() }, enc)
         }
+    }
+
+    /**
+     * THE RECORD GOES STALE (2026-12-11): a device paired after this app started is not in the one it
+     * holds, and everything it wrote was dropped as a stranger's (the WhatsApp agent: not one message
+     * arrived). The app gives here how to ask its vault ([SealedSession.recordFromVault]).
+     */
+    @Volatile var catchUp: (suspend () -> JsonObject?)? = null
+    @Volatile private var newerActa: JsonObject? = null
+    private val catchUpLock = kotlinx.coroutines.sync.Mutex()
+    private var caughtUpAt: Long? = null
+
+    /**
+     * Brings the record up to date, at most once a minute (a stranger's message asks for it too):
+     * whoever arrives meanwhile waits for the one in flight. True if a newer one was adopted.
+     */
+    suspend fun refreshOwnActa(): Boolean {
+        val ask = catchUp ?: return false
+        catchUpLock.lock()
+        try {
+            caughtUpAt?.let { if (now() - it in 0 until CATCH_UP_EVERY) return false }
+            val before = newerActa ?: ownActa()
+            val next = try { ask() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                onWarn("could not bring the account's record up to date", e); null
+            }
+            caughtUpAt = now()
+            if (next == null || next == before) return false
+            newerActa = next
+            return true
+        } finally { catchUpLock.unlock() }
     }
 
     suspend fun ownDevice(pub: String?): OwnDevice? = pub?.let { p -> ownDevices().firstOrNull { sameKey(it.pub, p) } }
@@ -429,7 +460,7 @@ class Friends(
             return Who(str(contact, "publickey")!!, contact, m.senderEncPub, claimed)
         }
         // MIS APARATOS: el acta dice su llave; si selló con otra, no es él.
-        if (contact == null) ownDevice(claimed)?.let { own ->
+        if (contact == null) (ownDevice(claimed) ?: run { refreshOwnActa(); ownDevice(claimed) })?.let { own ->
             if (!sameKey(own.encPub, m.senderEncPub)) { onWarn("message from one of my devices sealed with a key the record does not give it — dropped", null); return null }
             return Who(own.pub, null, m.senderEncPub, own.pub, own)
         }

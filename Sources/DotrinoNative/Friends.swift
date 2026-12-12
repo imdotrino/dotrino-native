@@ -130,6 +130,10 @@ public actor Friends {
     /// El acta de la cuenta, la más reciente que tenga la app: dice cuáles son MIS otros aparatos.
     private let ownRecord: @Sendable () async -> JSON?
     private var hooks = Hooks()
+    private var catchUp: (@Sendable () async throws -> JSON?)?
+    private var newerRecord: JSON?
+    private var catchingUp: Task<Bool, Never>?
+    private var caughtUpAt: Int64?
 
     private var online: [String: String] = [:]        // cuenta → token vivo (esta sesión)
     private var deviceTokens: [String: String] = [:]  // pubkey de APARATO → token vivo
@@ -152,7 +156,8 @@ public actor Friends {
     /// bóveda (la nombra su llave de comunicación, `cn: "vault"`, en el campo `vault`): esa solo sella.
     /// Igual que `ownDevices` de `@dotrino/profile/friends` ≥ 0.22.2.
     public func ownDevices() async -> [OwnDevice] {
-        let members = await ownRecord()?["members"]?.array ?? []
+        let held = newerRecord == nil ? await ownRecord() : newerRecord
+        let members = held?["members"]?.array ?? []
         let masters = members.filter { $0["cn"]?.string == "vault" }.compactMap { $0["vault"]?.string }
         return members.compactMap { m in
             guard let pub = m["pub"]?.string, let enc = m["encPub"]?.string, !enc.isEmpty, m["cn"]?.string == nil else { return nil }
@@ -160,6 +165,31 @@ public actor Friends {
             let label = m["label"]?.string
             return OwnDevice(pub: pub, label: (label?.isEmpty ?? true) ? nil : label, encPub: enc)
         }
+    }
+
+    /// THE RECORD GOES STALE (2026-12-11): a device paired after this app started is not in the one it
+    /// holds, and everything it wrote was dropped as a stranger's. The app gives here how to ask its
+    /// vault (`SealedSession.recordFromVault`).
+    public func setCatchUp(_ f: @escaping @Sendable () async throws -> JSON?) { catchUp = f }
+
+    /// Brings the record up to date, at most once a minute (a stranger's message asks for it too):
+    /// whoever arrives meanwhile waits for the one in flight. True if a newer one was adopted.
+    @discardableResult
+    public func refreshOwnRecord() async -> Bool {
+        guard let catchUp else { return false }
+        if let running = catchingUp { return await running.value }
+        if let at = caughtUpAt, now() - at < 60_000 { return false }
+        let task = Task { () -> Bool in
+            let before = newerRecord == nil ? await ownRecord() : newerRecord
+            var next: JSON?
+            do { next = try await catchUp() } catch { print("friends: could not bring the account's record up to date: \(error)") }
+            caughtUpAt = now(); catchingUp = nil
+            guard let next, next != before else { return false }
+            newerRecord = next
+            return true
+        }
+        catchingUp = task
+        return await task.value
     }
 
     public func ownDevice(_ pub: String?) async -> OwnDevice? {
@@ -413,7 +443,9 @@ public actor Friends {
             return Who(pubkey: pk, contact: c, encPub: m.senderEncPub, device: claimed)
         }
         // MIS APARATOS: el acta dice su llave; si selló con otra, no es él.
-        if contact == nil, let own = await ownDevice(claimed) {
+        var mine = contact == nil ? await ownDevice(claimed) : nil
+        if contact == nil, mine == nil { await refreshOwnRecord(); mine = await ownDevice(claimed) }
+        if let own = mine {
             guard same(own.encPub, m.senderEncPub) else { print("friends: message from one of my devices sealed with a key the record does not give it: dropped"); return nil }
             return Who(pubkey: own.pub, contact: nil, encPub: m.senderEncPub, device: own.pub, own: own)
         }

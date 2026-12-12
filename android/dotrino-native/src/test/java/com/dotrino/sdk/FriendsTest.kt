@@ -1,5 +1,6 @@
 package com.dotrino.sdk
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -191,6 +192,22 @@ class FriendsTest {
         val stranger = Person(net, "Eve")
         val e = runCatching { pc.friends.sendOwn(stranger.pubkey, buildJsonObject { put("type", "DM") }) }.exceptionOrNull() as Friends.FriendsError
         assertEquals("not-own-device", e.code)
+    }
+
+    /** Paired after this app started: its record does not name it until the vault is asked (2026-12-11). */
+    @Test fun aDevicePairedAfterwardsIsRecognised() = runBlocking {
+        val net = Net(); val phoneKeys = SoftKeys(); val agentKeys = SoftKeys()
+        val newer = actaOf(phoneKeys to "Teléfono", agentKeys to "cli")
+        val phone = Person(net, "Tel", phoneKeys, actaOf(phoneKeys to "Teléfono")); val agent = Person(net, "WA", agentKeys, newer)
+        fun dm(from: Person) = SealedSession.Message(from.phone.token, from.pubkey, buildJsonObject { put("type", "DM"); put("text", "hola") }, from.phone.profile.encPub, false, null)
+        assertNull("without asking, a stranger", phone.friends.receive(dm(agent))!!.who.own)
+        var asked = 0
+        phone.friends.catchUp = { asked++; delay(50); newer }
+        val both = listOf(async { phone.friends.receive(dm(agent)) }, async { phone.friends.receive(dm(agent)) }).map { it.await() }
+        assertEquals(listOf("cli", "cli"), both.map { it!!.who.own?.label })
+        val eve = Person(net, "Eve")
+        repeat(3) { assertNull(phone.friends.receive(dm(eve))!!.who.own) }
+        assertEquals("one question, however many write", 1, asked)
     }
 
     @Test fun aStrangerCannotPassForOneOfMyDevices() = runBlocking {

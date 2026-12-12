@@ -162,6 +162,19 @@ class SealedSession(
         return true
     }
 
+    /**
+     * THE ACCOUNT'S RECORD, up to date from the vault over this session ([PhoneIdentity.catchUp] is
+     * the [update] of an app). What [Friends.catchUp] wants. Null when this phone has no vault: its
+     * record is the one it holds.
+     */
+    suspend fun recordFromVault(update: suspend (Profile, ProxyConnection) -> Profile): JsonObject? {
+        if (profile.vault == null) return null
+        val c = conn ?: throw ActaSync.ActaSyncError("the session is not connected", "offline")
+        return update(newest, c).also { newest = it }.acta
+    }
+    /** My profile with the last record the vault gave: the next ask starts from it. */
+    @Volatile private var newest: Profile = profile
+
     /** The last TURN problem (a code), or null: for the network sheet. */
     val turnError: String? get() = turn?.lastError
 

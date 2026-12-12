@@ -176,6 +176,26 @@ final class FriendsTests: XCTestCase {
         catch let e as Friends.FriendsError { XCTAssertEqual(e.code, "not-own-device") }
     }
 
+    /// Paired after this app started: its record does not name it until the vault is asked (2026-12-11).
+    func testADevicePairedAfterwardsIsRecognised() async throws {
+        let net = Net(), phoneKeys = SoftKeys(), agentKeys = SoftKeys()
+        let newer = actaOf((phoneKeys, "Teléfono"), (agentKeys, "cli"))
+        let phone = await Person(net, "Tel", keys: phoneKeys, acta: actaOf((phoneKeys, "Teléfono")))
+        let agent = await Person(net, "WA", keys: agentKeys, acta: newer), eve = await Person(net, "Eve")
+        func dm(_ p: Person) -> SealedSession.Message { SealedSession.Message(fromToken: p.phone.token, fromPubkey: p.pubkey, payload: ["type": "DM", "text": "hola"], senderEncPub: p.phone.profile.encPub, queued: false, queuedAt: nil) }
+        let before = await phone.friends.receive(dm(agent))
+        XCTAssertNil(before?.who.own, "without asking, a stranger")
+        actor Count { var n = 0; func add() { n += 1 } }
+        let asked = Count()
+        await phone.friends.setCatchUp { await asked.add(); try await Task.sleep(nanoseconds: 50_000_000); return newer }
+        async let a = phone.friends.receive(dm(agent)), b = phone.friends.receive(dm(agent))
+        let both = await [a, b]
+        XCTAssertEqual(both.map { $0?.who.own?.label }, ["cli", "cli"])
+        for _ in 0..<3 { let r = await phone.friends.receive(dm(eve)); XCTAssertNil(r?.who.own) }
+        let n = await asked.n
+        XCTAssertEqual(n, 1, "one question, however many write")
+    }
+
     func testAStrangerCannotPassForOneOfMyDevices() async throws {
         let net = Net(), phoneKeys = SoftKeys(), pcKeys = SoftKeys()
         let phone = await Person(net, "Tel", keys: phoneKeys, acta: actaOf((phoneKeys, "Teléfono"), (pcKeys, "PC de casa")))

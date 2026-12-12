@@ -126,6 +126,18 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// The connection now, for `SessionVaultSource`.
     fileprivate var currentConn: ProxyConnection? { lock.withLock { conn } }
 
+    /// THE ACCOUNT'S RECORD, up to date from the vault over this session and kept for every app of the
+    /// phone (`ActaSync.catchUp`). What `Friends.setCatchUp` wants. Nil when this phone has no vault.
+    public func recordFromVault() async throws -> JSON? {
+        guard profile.vault != nil else { return nil }
+        guard let c = currentConn else { throw ActaSync.ActaSyncError("the session is not connected", code: "offline") }
+        let next = try await ActaSync.catchUp(lock.withLock { newest } ?? profile, c)
+        lock.withLock { newest = next }
+        return next.record
+    }
+    /// My profile with the last record the vault gave: the next ask starts from it.
+    private var newest: Profile?
+
     /// The last TURN problem (a code), or nil: for the network sheet.
     public var turnError: String? { lock.withLock { turn }?.lastError }
     /// Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them.
