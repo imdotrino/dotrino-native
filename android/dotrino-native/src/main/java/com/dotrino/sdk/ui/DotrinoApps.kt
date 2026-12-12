@@ -34,9 +34,11 @@ object DotrinoApps {
     /**
      * RESTART the app (changing profile is not reactive, as on the web: everything starts again
      * with the new active one). The process ends so no engine keeps the old profile in memory.
+     * [extras]: what the new start must know (the account and the conversation a notice opens).
      */
-    fun restart(context: Context) {
+    fun restart(context: Context, extras: android.os.Bundle? = null) {
         val i = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        extras?.let { i.putExtras(it) }
         context.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
         Runtime.getRuntime().exit(0)
     }

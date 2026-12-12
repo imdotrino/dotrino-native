@@ -57,13 +57,15 @@ class Profile private constructor(
         internal fun actaKey(pid: String) = "kv:" + scoped(pid, "dotrino.identity.acta")
 
         /**
-         * The active profile from the identity's store items (`storeLoad`: `kv:…`, `key:…`).
+         * The profile [pid] — without it, the active one — from the identity's store items (`storeLoad`:
+         * `kv:…`, `key:…`). Asking for one does NOT make it the active one: the active profile is the
+         * whole phone's, and an app that opens another account (a notice of it) opens it only for itself.
          * [keysFor] gives the chip key of a `kid`. Stops with a code when there is none:
          * `no-profile` (the phone has no profile yet) or `no-profile-keys` (a profile whose
          * keys are not in the chip — made in a browser, adopted…).
          */
-        suspend fun load(items: Map<String, String>, keysFor: suspend (String) -> DeviceKeys): Profile {
-            val pid = items["kv:$CURRENT"] ?: throw ProfileError("this phone has no Dotrino profile yet", "no-profile")
+        suspend fun load(items: Map<String, String>, pid: String? = null, keysFor: suspend (String) -> DeviceKeys): Profile {
+            @Suppress("NAME_SHADOWING") val pid = pid ?: items["kv:$CURRENT"] ?: throw ProfileError("this phone has no Dotrino profile yet", "no-profile")
             fun record(name: String): JsonObject? = items["key:" + scoped(pid, name)]?.let { json.parseToJsonElement(it) as? JsonObject }
             val sign = record("dotrino.identity.keypair")
             val enc = record("dotrino.identity.enc-keypair")
@@ -132,7 +134,7 @@ class Profile private constructor(
     }
 
     /** What the topbar shows of this profile: its name and its avatar, as the web does. */
-    fun topbar() = com.dotrino.sdk.ui.DotrinoTopbar.Profile(name, avatarSeed, avatar)
+    fun topbar() = com.dotrino.sdk.ui.DotrinoTopbar.Profile(name, avatarSeed, avatar, pid)
 
     /**
      * WHO I AM to others: the `profileId` of the acta (the genesis key, which never changes) —

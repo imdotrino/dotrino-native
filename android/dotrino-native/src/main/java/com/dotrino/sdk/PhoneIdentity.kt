@@ -16,14 +16,18 @@ class PhoneIdentity(context: Context) {
     private val app = context.applicationContext
     private var client: IdentityClient? = null
 
-    suspend fun profile(): Profile {
+    /** The profile [pid] of this phone, or the active one. It does not change which one is active ([Profile.load]). */
+    suspend fun profile(pid: String? = null): Profile {
         if (!IdentityClient.isInstalled(app)) {
             throw Profile.ProfileError("the Dotrino identity app is not installed", "no-identity-app")
         }
         val c = client ?: IdentityClient(app).also { client = it }
         val items = (c.call("storeLoad")["items"] as? JsonObject).orEmpty().mapValues { it.value.jsonPrimitive.content }
-        return Profile.load(items) { kid -> RemoteKeys.open(c, kid) }
+        return Profile.load(items, pid) { kid -> RemoteKeys.open(c, kid) }
     }
+
+    /** This phone's profiles ([PhoneProfiles]), read through the identity app. */
+    suspend fun profiles(): List<PhoneProfiles.Entry> = PhoneProfiles.load(client ?: IdentityClient(app).also { client = it })
 
     /**
      * The address book of [profile] (the same record the identity and every other app of the

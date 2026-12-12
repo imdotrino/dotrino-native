@@ -156,10 +156,12 @@ public final class Profile: @unchecked Sendable {
         return String(text[open...close])
     }
 
-    /// The active profile from the identity's store items (`kv:…`, `key:…`). [keysFor] gives the
+    /// The profile `pid` — without it, the active one — from the identity's store items (`kv:…`,
+    /// `key:…`). Asking for one does NOT make it the active one: the active profile is the whole
+    /// phone's, and an app that opens another account (a notice of it) opens it only for itself. [keysFor] gives the
     /// chip key of a `kid`. Stops with `no-profile` or `no-profile-keys`.
-    public static func load(_ items: [String: String], keysFor: (String) throws -> DeviceKeys) throws -> Profile {
-        guard let pid = items["kv:\(current)"] else { throw ProfileError("this phone has no Dotrino profile yet", code: "no-profile") }
+    public static func load(_ items: [String: String], pid: String? = nil, keysFor: (String) throws -> DeviceKeys) throws -> Profile {
+        guard let pid = pid ?? items["kv:\(current)"] else { throw ProfileError("this phone has no Dotrino profile yet", code: "no-profile") }
         let signText = items["key:" + scoped(pid, "dotrino.identity.keypair")]
         let encText = items["key:" + scoped(pid, "dotrino.identity.enc-keypair")]
         guard let signText, let encText,
@@ -245,8 +247,9 @@ public final class Profile: @unchecked Sendable {
 extension Profile {
     /// The profile of THIS phone: the identity's store and its chip keys, shared by every
     /// Dotrino app of the team (`SharedStorage.share` first). `no-profile` when there is none.
-    public static func fromPhone() throws -> Profile {
-        try load(try IdentityStore.shared.all()) { try PhoneKeys.open($0) }
+    /// `pid`: that one instead of the active one, without changing which one is active.
+    public static func fromPhone(pid: String? = nil) throws -> Profile {
+        try load(try IdentityStore.shared.all(), pid: pid) { try PhoneKeys.open($0) }
     }
 
     /// The app's TRANSPORT key: it signs this app's channel entries (`proxy-client`'s own

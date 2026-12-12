@@ -147,7 +147,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
 
     private func registerPush(_ c: ProxyConnection) async {
         guard let t = lock.withLock({ push }) else { return }
-        do { try await c.registerApnsTokenAs(profile.publickey, token: t.token, topic: t.topic, env: t.env) { try self.profile.signData($0) } }
+        do { try await c.registerApnsTokenAs(profile.publickey, token: t.token, topic: t.topic, env: t.env, account: profile.pid) { try self.profile.signData($0) } }
         catch { onWarn("could not register the push token", error) }
     }
 

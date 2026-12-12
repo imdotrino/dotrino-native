@@ -866,9 +866,11 @@ class ProxyConnection(
     /**
      * The same, signed by whoever this connection identified as (a PROFILE signs through its
      * own policy): the proxy rings this phone when something is queued for that identity.
+     * [account]: the phone's local id of that profile; it comes back in the ring (`account`), so a
+     * phone with several accounts knows which one got the message (proxy ≥ 1.15.0).
      */
-    suspend fun registerPushTokenAs(publickey: String, fcmToken: String, sign: suspend (JsonObject) -> String) {
-        val sub = buildJsonObject { put("kind", "fcm"); put("token", fcmToken) }.toString()
+    suspend fun registerPushTokenAs(publickey: String, fcmToken: String, account: String? = null, sign: suspend (JsonObject) -> String) {
+        val sub = buildJsonObject { put("kind", "fcm"); put("token", fcmToken); if (account != null) put("account", account) }.toString()
         val data = buildJsonObject {
             put("op", "push-subscribe"); put("publickey", publickey); put("subscription", sub)
             put("ts", System.currentTimeMillis())

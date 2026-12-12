@@ -943,9 +943,13 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     /// as (a PROFILE signs through its own policy): the proxy rings the phone — an alert with no
     /// content, the text comes from the app's own strings — when something is queued for that
     /// identity. `topic` is the bundle id; `env` is `sandbox` (Xcode builds) or `production`
-    /// (TestFlight, App Store). The same as `registerPushTokenAs` in Android, with APNs.
-    public func registerApnsTokenAs(_ publickey: String, token: String, topic: String, env: String, sign: (JSON) throws -> String) async throws {
-        let sub: JSON = ["kind": "apns", "token": .string(token), "topic": .string(topic), "env": .string(env)]
+    /// (TestFlight, App Store). `account`: the phone's local id of that profile; it comes back in
+    /// the ring, so a phone with several accounts knows which one got the message (proxy ≥ 1.15.0).
+    /// The same as `registerPushTokenAs` in Android, with APNs.
+    public func registerApnsTokenAs(_ publickey: String, token: String, topic: String, env: String, account: String? = nil, sign: (JSON) throws -> String) async throws {
+        var s: [String: JSON] = ["kind": "apns", "token": .string(token), "topic": .string(topic), "env": .string(env)]
+        if let account { s["account"] = .string(account) }
+        let sub = JSON.object(s)
         var d: [String: JSON] = ["op": "push-subscribe", "publickey": .string(publickey), "subscription": .string(try Canonical.stringify(sub)), "ts": .int(nowMs())]
         if let app { d["app"] = .string(app) }   // inside what is signed: which app gets the ring
         let data = JSON.object(d)

@@ -177,7 +177,7 @@ class SealedSession(
 
     private suspend fun registerPush(c: ProxyConnection) {
         val t = pushToken ?: return
-        try { c.registerPushTokenAs(profile.publickey, t) { profile.signData(it) } }
+        try { c.registerPushTokenAs(profile.publickey, t, profile.pid) { profile.signData(it) } }
         catch (e: Exception) { onWarn("could not register the push token", e) }
     }
 

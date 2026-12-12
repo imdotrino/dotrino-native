@@ -137,15 +137,15 @@ extension DotrinoTopbar {
                 Text(lang.text("dotrino_profiles", in: .module)).font(.title3.weight(.bold)).foregroundColor(DotrinoPalette.fg)
                     .frame(maxWidth: .infinity).padding(.bottom, 8)
                 ForEach(profiles) { e in
-                    Button { if !e.current { switchTo(e.id) } } label: {
+                    Button { if !inUse(e) { switchTo(e.id) } } label: {
                         HStack(spacing: 12) {
                             DotrinoAvatarView(seed: e.seed, photo: e.avatar).frame(width: 36, height: 36)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(e.name ?? lang.text("dotrino_profile_unnamed", in: .module)).font(e.current ? .body.weight(.bold) : .body)
+                                Text(e.name ?? lang.text("dotrino_profile_unnamed", in: .module)).font(inUse(e) ? .body.weight(.bold) : .body)
                                 if let l = e.login { Text(l).font(.caption).foregroundColor(DotrinoPalette.muted) }
                             }
                             Spacer()
-                            if e.current { Image(systemName: "checkmark").foregroundColor(DotrinoPalette.accent) }
+                            if inUse(e) { Image(systemName: "checkmark").foregroundColor(DotrinoPalette.accent) }
                         }.padding(.vertical, 6).foregroundColor(DotrinoPalette.fg)
                     }
                     .accessibilityIdentifier("profile-\(e.id)")
@@ -155,7 +155,7 @@ extension DotrinoTopbar {
                 menuLink("＋ " + lang.text("dotrino_profile_new", in: .module), DotrinoTopbarURLs.create)
                 menuLink("↧ " + lang.text("dotrino_profile_adopt", in: .module), DotrinoTopbarURLs.adopt)
                 // «Sign out» of an account entered with a password is done on its page.
-                if profiles.contains(where: { $0.current && $0.login != nil }) {
+                if profiles.contains(where: { inUse($0) && $0.login != nil }) {
                     menuLink("⇥ " + lang.text("dotrino_profile_logout", in: .module), DotrinoTopbarURLs.profile)
                 } else {
                     menuLink("⇤ " + lang.text("dotrino_profile_login", in: .module), DotrinoTopbarURLs.login)
@@ -173,6 +173,9 @@ extension DotrinoTopbar {
             Text(label).font(.body).foregroundColor(DotrinoPalette.fg).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
         }
     }
+
+    /// The profile this app is running with (`DotrinoTopbarProfile.pid`), or the phone's active one.
+    private func inUse(_ e: PhoneProfiles.Entry) -> Bool { profile?.pid.map { $0 == e.id } ?? e.current }
 
     private func switchTo(_ pid: String) {
         guard (try? PhoneProfiles.switchTo(pid)) != nil else { return }
@@ -408,10 +411,13 @@ enum AvatarPalette {
 /// (the profile's key). `avatar`: the photo the person uploaded (data-URI), if any.
 public struct DotrinoTopbarProfile {
     let name: String?, key: String, avatar: String?
-    public init(name: String?, key: String, avatar: String? = nil) { self.name = name; self.key = key; self.avatar = avatar }
+    /// Which of the phone's profiles it is: the menu ticks the one THIS app runs with, which can be
+    /// another than the phone's active one (opened from its notice). nil = the active one.
+    let pid: String?
+    public init(name: String?, key: String, avatar: String? = nil, pid: String? = nil) { self.name = name; self.key = key; self.avatar = avatar; self.pid = pid }
 }
 
 extension DotrinoNative.Profile {
     /// What the topbar shows of this profile: its name and its avatar, as the web does.
-    public var topbar: DotrinoTopbarProfile { .init(name: name, key: avatarSeed, avatar: avatar) }
+    public var topbar: DotrinoTopbarProfile { .init(name: name, key: avatarSeed, avatar: avatar, pid: pid) }
 }

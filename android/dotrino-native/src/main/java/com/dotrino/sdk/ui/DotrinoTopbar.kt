@@ -63,9 +63,11 @@ class DotrinoTopbar(
     data class Brand(val name: String, val icon: Int)
     /**
      * [name]: the profile's name. [key]: what its identicon is drawn from (the profile's key).
-     * [avatar]: the photo the person uploaded (data-URI), if any. `Profile.topbar()` builds it.
+     * [avatar]: the photo the person uploaded (data-URI), if any. [pid]: which of the phone's profiles
+     * it is — the menu ticks the one THIS app runs with, which can be another than the phone's active
+     * one (opened from its notice); null = the active one. `Profile.topbar()` builds it.
      */
-    data class Profile(val name: String?, val key: String, val avatar: String? = null)
+    data class Profile(val name: String?, val key: String, val avatar: String? = null, val pid: String? = null)
     private val profile = profile
 
     companion object {
@@ -236,7 +238,8 @@ class DotrinoTopbar(
                 return@launch
             }
             list.removeView(loading)
-            renderLinks(entries.any { it.current && it.login != null })
+            fun inUse(e: PhoneProfiles.Entry) = profile?.pid?.let { it == e.id } ?: e.current
+            renderLinks(entries.any { inUse(it) && it.login != null })
             for (e in entries) list.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(px(4), px(8), px(4), px(8)); tag = "profile-" + e.id
@@ -244,9 +247,9 @@ class DotrinoTopbar(
                 addView(TextView(activity).apply {
                     text = (e.name ?: activity.getString(R.string.dotrino_profile_unnamed)) + (e.login?.let { "\n$it" } ?: "")
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); setTextColor(color(R.color.dotrino_fg)); setPadding(px(12), 0, 0, 0)
-                    if (e.current) setTypeface(typeface, Typeface.BOLD)
+                    if (inUse(e)) setTypeface(typeface, Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (e.current) addView(TextView(activity).apply { text = "✓"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(color(R.color.dotrino_accent)) })
+                if (inUse(e)) addView(TextView(activity).apply { text = "✓"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(color(R.color.dotrino_accent)) })
                 else setOnClickListener {
                     isEnabled = false
                     scope.launch {
