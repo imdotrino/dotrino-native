@@ -24,6 +24,7 @@
     <string name="dotrino_identity_update_install">Update from Google Play</string>
     <string name="dotrino_profile_cta">My profile</string>
     <string name="dotrino_profiles">Your profiles</string>
+    <string name="dotrino_profile_waiting">Has unread messages</string>
     <string name="dotrino_profile_open_mine">Open my profile</string>
     <string name="dotrino_profile_new">Create profile</string>
     <string name="dotrino_profile_adopt">Adopt a profile</string>

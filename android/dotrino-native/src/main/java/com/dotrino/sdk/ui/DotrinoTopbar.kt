@@ -81,6 +81,20 @@ class DotrinoTopbar(
         const val LOGIN_URL = "https://profile.dotrino.com/login"
     }
 
+    /**
+     * THE ACCOUNTS WITH SOMETHING UNREAD (owner, 2026-12-11), by their local id: a circle on each one
+     * in the menu, and another on the avatar when one of them is not the account in use (what that one
+     * has is already in the app). Which ones they are is the app's to say: [WaitingAccounts].
+     */
+    var waiting: Set<String> = emptySet()
+        set(v) { field = v; paintWaiting() }
+    private var avatarDot: View? = null
+    private fun paintWaiting() { avatarDot?.visibility = if (waiting.any { it != profile?.pid }) View.VISIBLE else View.GONE }
+    private fun waitingDot(size: Int) = View(activity).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color(R.color.dotrino_accent)); setStroke(px(2), color(R.color.dotrino_card)) }
+        contentDescription = activity.getString(R.string.dotrino_profile_waiting); minimumWidth = px(size); minimumHeight = px(size)
+    }
+
     private val dp = activity.resources.displayMetrics.density
     private fun px(v: Int) = (v * dp).toInt()
     private fun color(id: Int) = activity.getColor(id)
@@ -112,7 +126,11 @@ class DotrinoTopbar(
         for (a in actions) addView(a)
         addView(netButton(), LinearLayout.LayoutParams(px(36), px(36)).apply { marginEnd = px(8) })
         addView(lang())
-        if (showProfile) addView(profileButton(), LinearLayout.LayoutParams(px(40), px(40)).apply { marginStart = px(10) })
+        if (showProfile) addView(android.widget.FrameLayout(activity).apply {
+            addView(profileButton(), android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            avatarDot = waitingDot(14).apply { tag = "profile-waiting-dot"; visibility = View.GONE }
+            addView(avatarDot, android.widget.FrameLayout.LayoutParams(px(14), px(14), Gravity.TOP or Gravity.END))
+        }, LinearLayout.LayoutParams(px(40), px(40)).apply { marginStart = px(10) })
         addView(ImageButton(activity).apply {
             setImageResource(R.drawable.dotrino_coin)
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -249,6 +267,7 @@ class DotrinoTopbar(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); setTextColor(color(R.color.dotrino_fg)); setPadding(px(12), 0, 0, 0)
                     if (inUse(e)) setTypeface(typeface, Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                if (e.id in waiting) addView(waitingDot(16).apply { tag = "profile-waiting-" + e.id }, LinearLayout.LayoutParams(px(16), px(16)).apply { marginEnd = px(8) })
                 if (inUse(e)) addView(TextView(activity).apply { text = "✓"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(color(R.color.dotrino_accent)) })
                 else setOnClickListener {
                     isEnabled = false

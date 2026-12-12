@@ -24,6 +24,7 @@
     <string name="dotrino_identity_update_install">Actualizar desde Google Play</string>
     <string name="dotrino_profile_cta">Mi perfil</string>
     <string name="dotrino_profiles">Tus perfiles</string>
+    <string name="dotrino_profile_waiting">Tiene mensajes sin leer</string>
     <string name="dotrino_profile_open_mine">Abrir mi perfil</string>
     <string name="dotrino_profile_new">Crear perfil</string>
     <string name="dotrino_profile_adopt">Adoptar un perfil</string>

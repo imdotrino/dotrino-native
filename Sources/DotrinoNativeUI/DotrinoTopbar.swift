@@ -38,6 +38,9 @@ public struct DotrinoTopbar<Actions: View>: View {
     /// The active profile changed (switched, created, adopted, signed in): the app starts again
     /// with it (changing profile is not reactive, as on the web). Nil = nothing to redo.
     private let onProfileChanged: (() -> Void)?
+    /// THE ACCOUNTS WITH SOMETHING UNREAD (owner, 2026-12-11), by their local id (`WaitingAccounts`): a
+    /// circle on each one in the menu, and another on the avatar when one is not the account in use.
+    private let waiting: Set<String>
     @State private var profiles: [PhoneProfiles.Entry] = []
     @State private var webURL: URL?
     @State private var pidBeforeWeb: String?
@@ -45,7 +48,8 @@ public struct DotrinoTopbar<Actions: View>: View {
 
     /// [repo]: the GitHub repo where «Report a bug» goes. [brand]: nil = «Dotrino».
     public init(repo: String, brand: Brand? = nil, profile: Profile? = nil, showProfile: Bool = true,
-                onProfileChanged: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+                waiting: Set<String> = [], onProfileChanged: (() -> Void)? = nil, @ViewBuilder actions: () -> Actions) {
+        self.waiting = waiting
         self.showProfile = showProfile
         self.onProfileChanged = onProfileChanged
         self.repo = repo
@@ -99,8 +103,10 @@ public struct DotrinoTopbar<Actions: View>: View {
                         if let p = profile { DotrinoAvatarView(seed: p.key, photo: p.avatar) }
                         else { Circle().fill(DotrinoPalette.muted).overlay(Text("👤").font(.system(size: 15))) }
                     }.frame(width: 34, height: 34)
+                    .overlay(alignment: .topTrailing) { if waitingElsewhere { waitingDot(13).offset(x: 3, y: -3) } }
                 }
                 .accessibilityLabel(lang.text("dotrino_profile_cta", in: .module))
+                .accessibilityValue(waitingElsewhere ? lang.text("dotrino_profile_waiting", in: .module) : "")
                 .accessibilityIdentifier("profile-button")
             }
             Button { support = true } label: {
@@ -145,6 +151,9 @@ extension DotrinoTopbar {
                                 if let l = e.login { Text(l).font(.caption).foregroundColor(DotrinoPalette.muted) }
                             }
                             Spacer()
+                            if waiting.contains(e.id) {
+                                waitingDot(14).accessibilityLabel(lang.text("dotrino_profile_waiting", in: .module)).accessibilityIdentifier("profile-waiting-\(e.id)")
+                            }
                             if inUse(e) { Image(systemName: "checkmark").foregroundColor(DotrinoPalette.accent) }
                         }.padding(.vertical, 6).foregroundColor(DotrinoPalette.fg)
                     }
@@ -177,6 +186,11 @@ extension DotrinoTopbar {
     /// The profile this app is running with (`DotrinoTopbarProfile.pid`), or the phone's active one.
     private func inUse(_ e: PhoneProfiles.Entry) -> Bool { profile?.pid.map { $0 == e.id } ?? e.current }
 
+    private var waitingElsewhere: Bool { waiting.contains { $0 != profile?.pid } }
+    private func waitingDot(_ size: CGFloat) -> some View {
+        Circle().fill(DotrinoPalette.accent).overlay(Circle().stroke(DotrinoPalette.card, lineWidth: 2)).frame(width: size, height: size)
+    }
+
     private func switchTo(_ pid: String) {
         guard (try? PhoneProfiles.switchTo(pid)) != nil else { return }
         profileOpen = false
@@ -198,8 +212,8 @@ public enum DotrinoTopbarURLs {
 }
 
 extension DotrinoTopbar where Actions == EmptyView {
-    public init(repo: String, brand: Brand? = nil, profile: Profile? = nil, showProfile: Bool = true, onProfileChanged: (() -> Void)? = nil) {
-        self.init(repo: repo, brand: brand, profile: profile, showProfile: showProfile, onProfileChanged: onProfileChanged) { EmptyView() }
+    public init(repo: String, brand: Brand? = nil, profile: Profile? = nil, showProfile: Bool = true, waiting: Set<String> = [], onProfileChanged: (() -> Void)? = nil) {
+        self.init(repo: repo, brand: brand, profile: profile, showProfile: showProfile, waiting: waiting, onProfileChanged: onProfileChanged) { EmptyView() }
     }
 }
 

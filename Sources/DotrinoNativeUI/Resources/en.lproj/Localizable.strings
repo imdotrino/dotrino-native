@@ -8,6 +8,7 @@
 "dotrino_support_close" = "Close";
 "dotrino_profile_cta" = "My profile";
 "dotrino_profiles" = "Your profiles";
+"dotrino_profile_waiting" = "Has unread messages";
 "dotrino_profile_open_mine" = "Open my profile";
 "dotrino_profile_new" = "Create profile";
 "dotrino_profile_adopt" = "Adopt a profile";
