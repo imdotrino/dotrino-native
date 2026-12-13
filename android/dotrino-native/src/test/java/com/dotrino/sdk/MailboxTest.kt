@@ -66,6 +66,12 @@ class MailboxTest {
         code("mailbox-upload-failed") { Mailbox.post(source, bytes, "bin") { _, _, _, _ -> 403 to ByteArray(0) } }
     }
 
+    @Test fun theNoticeSaysWhichMessageItIs() {
+        fun id(v: kotlinx.serialization.json.JsonElement?) = Mailbox.messageId(JsonObject(if (v == null) emptyMap() else mapOf("id" to v)))
+        assertEquals("mid-1", id(JsonPrimitive("mid-1")))
+        for (bad in listOf(null, JsonPrimitive(""), JsonPrimitive(7), JsonPrimitive("x".repeat(65)))) assertEquals(null, id(bad))
+    }
+
     @Test fun theNoRoadErrorSaysTheSameNetworkWorks() {
         val e = Mailbox.needsDirectOrConfig(900_000, true)
         assertEquals("needs-direct-or-config", e.code)

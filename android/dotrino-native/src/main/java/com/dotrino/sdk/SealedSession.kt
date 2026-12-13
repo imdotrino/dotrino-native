@@ -100,6 +100,17 @@ class SealedSession(
      */
     @Volatile var accountMembers: (suspend () -> List<LanSignals.Member>)? = null
 
+    /**
+     * DO YOU ALREADY HAVE THIS MESSAGE? (`hasMessage` of proxy-client 0.71.0). Asked before downloading
+     * a file from the mailbox whose notice carries the message's id ([Arriving.id]): the sender resends
+     * until it is acknowledged, and each resend used to be downloaded whole, with its «receiving…», to be
+     * dropped at the end as a repeat (the owner's «ghost file», 2026-12-13). True: nothing is downloaded
+     * and nothing is delivered; the app sends the receipt. Check who it is from with `Friends.sender`.
+     */
+    @Volatile var hasMessage: (suspend (Arriving) -> Boolean)? = null
+    /** What is being downloaded from the mailbox now, by `<who sealed>|<message id>`. */
+    private val fetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     /** Ask my devices again (e.g. when the app comes back to the foreground). */
     suspend fun cdnAsk() { conn?.cdnAsk() }
     @Volatile private var closed = false
@@ -422,6 +433,21 @@ class SealedSession(
      * out is the message itself (not another notice: that is not followed).
      */
     private suspend fun fetchMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
+        // WHAT IS ALREADY HERE IS NOT DOWNLOADED AGAIN ([hasMessage]). A notice with no id (from before
+        // proxy-client 0.71.0) is downloaded as always.
+        val mid = Mailbox.messageId(notice) ?: return downloadMailbox(c, inc, notice, sender)
+        val key = "$sender|$mid"
+        if (!fetching.add(key)) return
+        try {
+            val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
+            val had = try { hasMessage?.invoke(Arriving(inc.from, claimed, sender, mid, 0, 1)) ?: false } catch (e: Exception) {
+                onWarn("could not tell whether a message is already here", e); return
+            }
+            if (!had) downloadMailbox(c, inc, notice, sender)
+        } finally { fetching.remove(key) }
+    }
+
+    private suspend fun downloadMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
         // WHAT COMES DOWN IS COUNTED TOO ([Arriving]), like the parts: without this a file through the
         // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }

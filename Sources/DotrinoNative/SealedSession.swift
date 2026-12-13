@@ -74,6 +74,18 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         get { lock.withLock { _accountMembers } }
         set { lock.withLock { _accountMembers = newValue } }
     }
+    private var _hasMessage: (@Sendable (Arriving) async -> Bool)?
+    /// DO YOU ALREADY HAVE THIS MESSAGE? (`hasMessage` of proxy-client 0.71.0). Asked before downloading a
+    /// file from the mailbox whose notice carries the message's id (`Arriving.id`): the sender resends until
+    /// it is acknowledged, and each resend used to be downloaded whole, with its «receiving…», to be dropped
+    /// at the end as a repeat (the owner's «ghost file», 2026-12-13). True: nothing is downloaded and nothing
+    /// is delivered; the app sends the receipt. Check who it is from with `Friends.sender`.
+    public var hasMessage: (@Sendable (Arriving) async -> Bool)? {
+        get { lock.withLock { _hasMessage } }
+        set { lock.withLock { _hasMessage = newValue } }
+    }
+    /// What is being downloaded from the mailbox now, by `<who sealed>|<message id>`.
+    private var fetching = Set<String>()
     /// Ask my devices again (e.g. when the app comes back to the foreground).
     public func cdnAsk() async throws { try await lock.withLock({ conn })?.cdnAsk() }
     private var closed = false
@@ -428,6 +440,18 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// it. The notice came sealed: it says who sent it and carries the hash and the key. What comes
     /// out is the message itself (another notice inside is not followed).
     private func fetchMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
+        // WHAT IS ALREADY HERE IS NOT DOWNLOADED AGAIN (`hasMessage`). A notice with no id (from before
+        // proxy-client 0.71.0) is downloaded as always.
+        guard let mid = Mailbox.messageId(notice) else { await downloadMailbox(c, inc, notice, sender: sender); return }
+        let key = "\(sender)|\(mid)"
+        guard lock.withLock({ fetching.insert(key).inserted }) else { return }
+        defer { lock.withLock { _ = fetching.remove(key) } }
+        let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
+        if let has = hasMessage, await has(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: mid, got: 0, of: 1)) { return }
+        await downloadMailbox(c, inc, notice, sender: sender)
+    }
+
+    private func downloadMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
         // WHAT COMES DOWN IS COUNTED TOO (`Arriving`), like the parts: without this a file through the
         // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }

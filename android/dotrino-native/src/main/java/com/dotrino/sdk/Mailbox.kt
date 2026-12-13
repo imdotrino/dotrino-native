@@ -46,6 +46,10 @@ object Mailbox {
             doFinal(data)
         }
 
+    /** The id of the message a notice points to, or null if it brings none (senders before proxy-client 0.71.0). */
+    fun messageId(notice: JsonObject): String? =
+        (notice["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() && it.length <= 64 }
+
     /** Encrypts [plain] (the message: a package if [kind] is `bin`, its JSON if `json`) with a fresh key, uploads it once and returns the notice, unsealed. */
     suspend fun post(source: ProfileTransport.Source, plain: ByteArray, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp): JsonObject {
         val box = source.mailbox()

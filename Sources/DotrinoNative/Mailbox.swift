@@ -31,6 +31,11 @@ public enum Mailbox {
 
     public static func isNotice(_ o: JSON?) -> Bool { o?["t"]?.string == tag }
 
+    /// The id of the message a notice points to, or nil if it brings none (senders before proxy-client 0.71.0).
+    public static func messageId(_ notice: JSON) -> String? {
+        notice["id"]?.string.flatMap { !$0.isEmpty && $0.count <= 64 ? $0 : nil }
+    }
+
     /// Encrypts `plain` (the message: a package if `kind` is `bin`, its JSON if `json`) with a fresh key, uploads it once and returns the notice, unsealed.
     public static func post(_ source: ProfileTransport.Source, _ plain: Data, kind: String, http: ProfileTransport.Http = ProfileTransport.defaultHttp) async throws -> JSON {
         let box = try await source.mailbox()
