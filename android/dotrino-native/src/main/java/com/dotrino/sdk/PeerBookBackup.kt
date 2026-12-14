@@ -22,7 +22,7 @@ import java.security.MessageDigest
 class PeerBookBackup(private val profile: Profile, private val book: PeerBook) {
     companion object {
         const val THREAD = "identity.peers"
-        private const val PUSH_BYTES = 350_000
+        private const val PUSH_BYTES = VaultBackup.PAGE_BYTES
 
         /** When the record last changed: seen (`lastSeen`) or touched (`changedAt`). */
         fun stampOf(rec: JsonObject?): Long = maxOf(
@@ -52,7 +52,7 @@ class PeerBookBackup(private val profile: Profile, private val book: PeerBook) {
         val remote = HashMap<String, Long>()
         var cursor: JsonElement = JsonNull
         do {
-            val page = call("getThreadIndexes", buildJsonObject { put("keys", buildJsonArray { add(JsonPrimitive(THREAD)) }); put("cursor", cursor) }) as? JsonObject
+            val page = call("getThreadIndexes", buildJsonObject { put("keys", buildJsonArray { add(JsonPrimitive(THREAD)) }); put("cursor", cursor); put("maxBytes", PUSH_BYTES) }) as? JsonObject
                 ?: throw VaultBackup.BackupError("the vault sent no index", "bad-reply")
             ((page["indexes"] as? JsonObject)?.get(THREAD) as? JsonObject)?.get("items")?.let { it as? JsonArray }.orEmpty().forEach { r ->
                 (r as? JsonArray)?.let { remote[it[0].jsonPrimitive.content] = it[1].jsonPrimitive.longOrNull ?: 0 }
@@ -84,7 +84,7 @@ class PeerBookBackup(private val profile: Profile, private val book: PeerBook) {
         val incoming = mutableListOf<JsonObject>()
         var refs: JsonObject? = if (down.isEmpty()) null else buildJsonObject { put(THREAD, JsonArray(down.map { JsonPrimitive(it) })) }
         while (refs != null) {
-            val page = call("getEntries", buildJsonObject { put("refs", refs!!) }) as? JsonObject
+            val page = call("getEntries", buildJsonObject { put("refs", refs!!); put("maxBytes", PUSH_BYTES) }) as? JsonObject
                 ?: throw VaultBackup.BackupError("the vault sent no entries", "bad-reply")
             ((page["threads"] as? JsonObject)?.get(THREAD) as? JsonArray).orEmpty().forEach { e -> ((e as? JsonObject)?.get("peer") as? JsonObject)?.let { incoming.add(it) } }
             refs = (page["rest"] as? JsonObject)?.takeIf { it.isNotEmpty() }

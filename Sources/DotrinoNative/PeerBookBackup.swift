@@ -8,7 +8,7 @@ import Foundation
 /// newer there comes down and is MERGED (`PeerBook.mergeFrom`), never overwritten.
 public final class PeerBookBackup: @unchecked Sendable {
     public static let thread = "identity.peers"
-    private static let pushBytes = 350_000
+    private static let pushBytes = VaultBackup.pageBytes
 
     private let profile: Profile
     private let book: PeerBook
@@ -41,7 +41,7 @@ public final class PeerBookBackup: @unchecked Sendable {
         var remote: [String: Int64] = [:]
         var cursor: JSON = .null
         repeat {
-            let page = try await call("getThreadIndexes", ["keys": [.string(t)], "cursor": cursor])
+            let page = try await call("getThreadIndexes", ["keys": [.string(t)], "cursor": cursor, "maxBytes": .int(Int64(Self.pushBytes))])
             for r in page["indexes"]?[t]?["items"]?.array ?? [] {
                 if let id = r.array?.first?.string { remote[id] = r.array?.dropFirst().first?.int ?? 0 }
             }
@@ -71,7 +71,7 @@ public final class PeerBookBackup: @unchecked Sendable {
         var incoming: [JSON] = []
         var refs: JSON? = down.isEmpty ? nil : [t: .array(down.map { .string($0) })]
         while let r = refs {
-            let page = try await call("getEntries", ["refs": r])
+            let page = try await call("getEntries", ["refs": r, "maxBytes": .int(Int64(Self.pushBytes))])
             for e in page["threads"]?[t]?.array ?? [] { if let p = e["peer"], p.object != nil { incoming.append(p) } }
             if let rest = page["rest"], let o = rest.object, !o.isEmpty { refs = rest } else { refs = nil }
         }

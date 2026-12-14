@@ -23,7 +23,11 @@ public final class VaultBackup: @unchecked Sendable {
     public struct BackupError: Error, CustomStringConvertible { public let description: String; public let code: String }
     public struct Result { public let changed: Set<String>; public let tooLarge: [String] }
 
-    private static let pushBytes = 350_000, refBytes = 150_000, maxEntryBytes = 550_000
+    /// The most a batch carries, up or down: `PAGE_BYTES` of `@dotrino/store/core`. The proxy takes
+    /// 512 K characters and the content grows ×4/3 when sealed. The vault is told on every page
+    /// (`maxBytes`): its own 400 KB pages did not fit in its reply («reply too big», 2026-12-14).
+    static let pageBytes = 270_000
+    private static let refBytes = 150_000
     private let profile: Profile
     private let store: Threads
     private let owns: (String) -> Bool
@@ -63,7 +67,7 @@ public final class VaultBackup: @unchecked Sendable {
         var remote: [String: StoreThreads.Index] = [:]
         var cursor: JSON = .null
         repeat {
-            let page = try await call("getThreadIndexes", ["keys": .array(keys.map { .string($0) }), "cursor": cursor])
+            let page = try await call("getThreadIndexes", ["keys": .array(keys.map { .string($0) }), "cursor": cursor, "maxBytes": .int(Int64(Self.pageBytes))])
             for (k, idx) in page["indexes"]?.object ?? [:] {
                 var cur = remote[k] ?? StoreThreads.Index(items: [], tombs: [])
                 for r in idx["items"]?.array ?? [] { if let a = r.array, let id = a[0].string { cur.items.append((id, a[1].int ?? 0)) } }
@@ -94,10 +98,12 @@ public final class VaultBackup: @unchecked Sendable {
         for chunk in chunkRefs(pullRefs) {
             var refs: JSON? = chunk
             while let r = refs {
-                let page = try await call("getEntries", ["refs": r])
+                let page = try await call("getEntries", ["refs": r, "maxBytes": .int(Int64(Self.pageBytes))])
                 var incoming: [String: [JSON]] = [:]
                 for (k, v) in page["threads"]?.object ?? [:] { incoming[k] = (v.array ?? []).filter { $0.object != nil } }
                 if !incoming.isEmpty { changed.formUnion(try store.change { $0.merge(incoming) }) }
+                // An entry too big for any reply is named, and the others go on: each one travels on its own.
+                for e in page["tooLarge"]?.array ?? [] { tooLarge.append("\(e["threadKey"]?.string ?? "?")/\(e["id"]?.string ?? "?")") }
                 refs = page["rest"]?.objectValue
             }
         }
@@ -109,8 +115,8 @@ public final class VaultBackup: @unchecked Sendable {
         var bytes = 0
         func add(_ kind: Int, _ k: String, _ item: JSON, _ id: String) {
             let size = item.text.utf8.count + 1
-            if size > Self.maxEntryBytes { tooLarge.append("\(k)/\(id)"); return }
-            if out.isEmpty || bytes + size > Self.pushBytes { out.append(([:], [:])); bytes = 0 }
+            if size > Self.pageBytes { tooLarge.append("\(k)/\(id)"); return }
+            if out.isEmpty || bytes + size > Self.pageBytes { out.append(([:], [:])); bytes = 0 }
             if kind == 0 { out[out.count - 1].0[k, default: []].append(item) } else { out[out.count - 1].1[k, default: []].append(item) }
             bytes += size
         }

@@ -47,9 +47,13 @@ class VaultBackup(
     }
 
     companion object {
-        private const val PUSH_BYTES = 350_000
+        /**
+         * The most a batch carries, up or down: `PAGE_BYTES` of `@dotrino/store/core`. The proxy takes
+         * 512 K characters and the content grows ×4/3 when sealed. The vault is told on every page
+         * (`maxBytes`): its own 400 KB pages did not fit in its reply («reply too big», 2026-12-14).
+         */
+        const val PAGE_BYTES = 270_000
         private const val REF_BYTES = 150_000
-        private const val MAX_ENTRY_BYTES = 550_000
     }
 
     class BackupError(message: String, val code: String) : Exception(message)
@@ -88,7 +92,7 @@ class VaultBackup(
         var cursor: JsonElement = JsonNull
         do {
             val page = call("getThreadIndexes", buildJsonObject {
-                put("keys", buildJsonArray { keys.forEach { add(JsonPrimitive(it)) } }); put("cursor", cursor)
+                put("keys", buildJsonArray { keys.forEach { add(JsonPrimitive(it)) } }); put("cursor", cursor); put("maxBytes", PAGE_BYTES)
             }) as? JsonObject ?: throw BackupError("the vault sent no index", "bad-reply")
             for ((k, idx) in (page["indexes"] as? JsonObject).orEmpty()) {
                 val o = idx as? JsonObject ?: continue
@@ -122,10 +126,14 @@ class VaultBackup(
         for (chunk in chunkRefs(pullRefs)) {
             var refs: JsonObject? = chunk
             while (refs != null) {
-                val page = call("getEntries", buildJsonObject { put("refs", refs!!) }) as? JsonObject
+                val page = call("getEntries", buildJsonObject { put("refs", refs!!); put("maxBytes", PAGE_BYTES) }) as? JsonObject
                     ?: throw BackupError("the vault sent no entries", "bad-reply")
                 val incoming = (page["threads"] as? JsonObject).orEmpty().mapValues { (_, v) -> (v as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } }
                 if (incoming.isNotEmpty()) changed += store.change { it.merge(incoming) }
+                // An entry too big for any reply is named, and the others go on: each one travels on its own.
+                (page["tooLarge"] as? JsonArray).orEmpty().forEach { e ->
+                    (e as? JsonObject)?.let { tooLarge.add("${(it["threadKey"] as? JsonPrimitive)?.content}/${(it["id"] as? JsonPrimitive)?.content}") }
+                }
                 refs = page["rest"] as? JsonObject
             }
         }
@@ -134,14 +142,14 @@ class VaultBackup(
 
     private fun size(e: JsonElement) = e.toString().toByteArray(Charsets.UTF_8).size + 1
 
-    /** `batches`: entries and tombstones in batches of [PUSH_BYTES]; what does not fit alone goes to [tooLarge]. */
+    /** `batches`: entries and tombstones in batches of [PAGE_BYTES]; what does not fit alone goes to [tooLarge]. */
     private fun batches(threads: Map<String, List<JsonObject>>, tombs: Map<String, List<Triple<String, Long, Long>>>, tooLarge: MutableList<String>): List<JsonObject> {
         val out = mutableListOf<Pair<MutableMap<String, MutableList<JsonElement>>, MutableMap<String, MutableList<JsonElement>>>>()
         var bytes = 0
         fun add(kind: Int, k: String, item: JsonElement, id: String) {
             val s = size(item)
-            if (s > MAX_ENTRY_BYTES) { tooLarge.add("$k/$id"); return }
-            if (out.isEmpty() || bytes + s > PUSH_BYTES) { out.add(linkedMapOf<String, MutableList<JsonElement>>() to linkedMapOf()); bytes = 0 }
+            if (s > PAGE_BYTES) { tooLarge.add("$k/$id"); return }
+            if (out.isEmpty() || bytes + s > PAGE_BYTES) { out.add(linkedMapOf<String, MutableList<JsonElement>>() to linkedMapOf()); bytes = 0 }
             val m = if (kind == 0) out.last().first else out.last().second
             m.getOrPut(k) { mutableListOf() }.add(item); bytes += s
         }
