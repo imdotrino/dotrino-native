@@ -19,8 +19,12 @@ object Mailbox {
     const val TAG = "__dotrino_mailbox"
     /** The most accepted from a mailbox (as much as is accepted rejoining parts). */
     const val MAX_BYTES = 512L * 1024 * 1024
-    /** `PROXY_PART_BYTES`: what passes this never goes through the proxy. */
+    /** `PROXY_PART_BYTES`: one message of the proxy. What passes it goes in parts (owner, 2026-12-15). */
     const val PROXY_PART_BYTES = 768 * 1024
+    /** `RELAY_MAX_BYTES`: the most that goes through the proxy LIVE, in parts (25 MB of file). */
+    const val RELAY_MAX_BYTES = 25 * 1024 * 1024 + 64 * 1024
+    /** `QUEUE_MAX_BYTES`: the most that WAITS in the proxy's queue, in parts (8 MB of file). */
+    const val QUEUE_MAX_BYTES = 8 * 1024 * 1024 + 64 * 1024
     /** `DIRECT_WAIT_MS`: how long something big waits for a direct channel before the mailbox. */
     const val DIRECT_WAIT_MS = 10_000L
     /** The download is counted in blocks of 64 KiB, not bytes: `got * 100` must fit an Int with 512 MB (as `MAILBOX_PROGRESS_BLOCK` in mailbox.js). */
@@ -30,7 +34,7 @@ object Mailbox {
 
     /** Something big with no road (§5). It says the same network works: the first thing a user can do without setting anything up. */
     fun needsDirectOrConfig(len: Int, bin: Boolean) = MailboxError(
-        "$len ${if (bin) "bytes" else "chars"}: more than 768 KB does not go through the proxy; it works on the same network (direct WebRTC), over Bluetooth, or with a TURN server or a mailbox set up in your vault",
+        "$len ${if (bin) "bytes" else "chars"}: the proxy carries at most 25 MB live and 8 MB waiting for a device that is offline; more than that works on the same network (direct WebRTC), over Bluetooth, or with a TURN server or a mailbox set up in your vault",
         "needs-direct-or-config")
 
     fun sha256Hex(b: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }

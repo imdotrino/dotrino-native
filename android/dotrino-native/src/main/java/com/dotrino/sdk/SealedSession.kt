@@ -527,12 +527,23 @@ class SealedSession(
             }
             if (sealed.size > DIRECT_PART_BYTES && sendDirectParts(d, token, payload, keys, pk)) return@withContext
         }
-        // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
-        // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
+        // MORE THAN ONE PART (owner, 2026-12-15): it waits for the direct channel (or the profile's
+        // TURN), then the mailbox, then the proxy in parts (25 MB live), then fails saying so.
         if (sealed.size > Mailbox.PROXY_PART_BYTES) {
             if (d != null && waitDirect(token) && sendDirectParts(d, token, payload, keys, pk)) return@withContext
-            if (transport == null || pk == null) throw Mailbox.needsDirectOrConfig(sealed.size, true)
-            sendViaMailbox(pk, payload, sealed.size, keys)
+            if (transport != null && pk != null) {
+                sendViaMailbox(pk, payload, sealed.size, keys)
+                return@withContext
+            }
+            if (sealed.size > Mailbox.RELAY_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
+            // A dead token sends the rest to the queue only if the whole message fits there.
+            val toQueue = if (sealed.size <= Mailbox.QUEUE_MAX_BYTES) pk else null
+            for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
+                if (toQueue != null) c.sendToOrElse(token, part) { c.sendByPubkey(toQueue, part, toApp = app) }
+                else c.sendTo(listOf(token), part)
+                delay(20)
+            }
+            d?.upgrade(token)
             return@withContext
         }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
@@ -574,14 +585,22 @@ class SealedSession(
 
     /**
      * Sealed, BY PUBKEY (the proxy's 24 h offline queue). [quiet]: queue without ringing. More
-     * than one part (768 KB) cannot wait in the proxy: it goes through the profile's mailbox, and
-     * without one it fails with `needs-direct-or-config` (send it by token to go direct).
+     * than one part (768 KB) goes through the profile's mailbox; without one, in parts through the
+     * proxy up to 8 MB; more than that fails with `needs-direct-or-config` (send it by token to go direct).
      */
     suspend fun sendSealed(pubkey: String, payload: JsonObject, recipientEncPubs: List<String> = emptyList(), quiet: Boolean = false): Unit = withContext(Dispatchers.Default) {
         val c = live()
         val keys = recipientEncPubs.ifEmpty { listOf(c.encPubOf(pubkey)) }
         val sealed = sealing.sealBinary(payload, keys)
-        if (sealed.size > Mailbox.PROXY_PART_BYTES) { sendViaMailbox(pubkey, payload, sealed.size, keys); return@withContext }
+        if (sealed.size > Mailbox.PROXY_PART_BYTES) {
+            if (transport != null) { sendViaMailbox(pubkey, payload, sealed.size, keys); return@withContext }
+            if (sealed.size > Mailbox.QUEUE_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
+            for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
+                c.sendByPubkey(pubkey, part, quiet, toApp = app)
+                delay(20)
+            }
+            return@withContext
+        }
         // To the SAME app on their side (messenger → messenger): their other apps share the key.
         c.sendByPubkey(pubkey, sealed, quiet, toApp = app)
     }
@@ -614,9 +633,12 @@ class SealedSession(
  * package cut in at least two slices of up to [SealedSession.DIRECT_PART_BYTES], each slice the
  * bytes of a part `{ __dotrino_part: {id, i, n}, d }`, every part sealed on its own.
  */
-internal suspend fun directParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>): List<ByteArray> {
+internal suspend fun directParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>): List<ByteArray> =
+    sealedParts(sealing, payload, keys, SealedSession.DIRECT_PART_BYTES)
+
+/** [payload] in sealed BINARY parts of up to [max] bytes: the same as [directParts], for any road. */
+internal suspend fun sealedParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>, max: Int): List<ByteArray> {
     val whole = BinPack.pack(payload)
-    val max = SealedSession.DIRECT_PART_BYTES
     val n = maxOf(2, (whole.size + max - 1) / max)
     val size = (whole.size + n - 1) / n
     val id = Crypto.randomBytes(12).joinToString("") { "%02x".format(it) }

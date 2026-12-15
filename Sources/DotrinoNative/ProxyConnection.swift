@@ -780,9 +780,9 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: peerPubkey ?? pubkeyOfToken(token), bytes: body.count)
             return
         }
-        // More than one part never goes through the proxy (transport design §1). A bare
-        // connection has no mailbox: open the direct channel first, or use a `SealedSession`.
-        if body.count > Mailbox.proxyPartBytes { d?.upgrade(token); throw Mailbox.needsDirectOrConfig(body.count, bin: true) }
+        // A bare connection does not split in parts nor has a mailbox: more than one part needs
+        // the direct channel open first, or a `SealedSession` (which goes in parts by the proxy).
+        if body.count > Mailbox.proxyPartBytes { d?.upgrade(token); throw Mailbox.MailboxError("\(body.count) bytes: a bare connection does not split in parts; use a SealedSession, or open the direct channel first", code: "needs-direct-or-config") }
         if let pk = peerPubkey { try sendToOrElse(token, body: body) { [weak self] in guard let self else { return }; try? self.sendByPubkey(pk, body: body, toApp: self.app) } }
         else { try sendTo([token], body: body) }
         d?.upgrade(token)

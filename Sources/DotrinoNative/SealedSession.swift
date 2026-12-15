@@ -535,12 +535,23 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
             }
             if sealed.count > Self.directPartBytes, try sendDirectParts(d, token, payload, keys: keys, pubkey: pk) { return }
         }
-        // MORE THAN ONE PART NEVER GOES THROUGH THE PROXY (transport design §1): it waits for the
-        // direct channel (or the profile's TURN), then the mailbox, then fails saying so.
+        // MORE THAN ONE PART (owner, 2026-12-15): it waits for the direct channel (or the profile's
+        // TURN), then the mailbox, then the proxy in parts (25 MB live), then fails saying so.
         if sealed.count > Mailbox.proxyPartBytes {
             if let d, await waitDirect(token), try sendDirectParts(d, token, payload, keys: keys, pubkey: pk) { return }
-            guard lock.withLock({ transport }) != nil, let pk else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
-            try await sendViaMailbox(pk, payload, size: sealed.count, keys: keys)
+            if lock.withLock({ transport }) != nil, let pk {
+                try await sendViaMailbox(pk, payload, size: sealed.count, keys: keys)
+                return
+            }
+            guard sealed.count <= Mailbox.relayMaxBytes else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
+            // A dead token sends the rest to the queue only if the whole message fits there.
+            let toQueue = sealed.count <= Mailbox.queueMaxBytes ? pk : nil
+            for part in try sealedParts(payload, keys: keys, max: Mailbox.proxyPartBytes) {
+                if let toQueue { try c.sendToOrElse(token, body: part) { try? c.sendByPubkey(toQueue, body: part, toApp: self.app) } }
+                else { try c.sendTo([token], body: part) }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            d?.upgrade(token)
             return
         }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
@@ -559,17 +570,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// False if the channel took none (the caller tries the next road); once one went, a channel
     /// that drops is said (`direct-lost`): the rest cannot go by the proxy without breaking it.
     private func sendDirectParts(_ d: DirectTransport, _ token: String, _ payload: JSON, keys: [String], pubkey: String?) throws -> Bool {
-        let whole = BinPack.pack(payload)
-        // At least two parts (the joiner wants n ≥ 2): a package just under the part size whose
-        // envelope passes it goes in two halves.
-        let n = max(2, (whole.count + Self.directPartBytes - 1) / Self.directPartBytes)
-        let size = (whole.count + n - 1) / n
-        let id = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
         var total = 0
-        for i in 0..<n {
-            let slice = whole.subdata(in: (whole.startIndex + i * size)..<(whole.startIndex + min(whole.count, (i + 1) * size)))
-            let head: JSON = [MessageParts.tag: ["id": .string(id), "i": .int(Int64(i)), "n": .int(Int64(n))], "d": BinPack.ref(0, slice.count)]
-            let sealed = try sealing.sealBinary(packed: BinPack.pack(head, [slice]), to: keys)
+        for (i, sealed) in try sealedParts(payload, keys: keys, max: Self.directPartBytes).enumerated() {
             guard d.sendBinary(token, sealed) else {
                 if i == 0 { return false }
                 throw SessionError(description: "the direct channel dropped in the middle of a message in parts", code: "direct-lost")
@@ -578,6 +580,21 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         traffic.peer(incoming: false, path: d.route(token) ?? "webrtc", token: token, pubkey: pubkey, bytes: total)
         return true
+    }
+
+    /// `payload` in sealed BINARY parts of up to `max` bytes (`splitBinParts` of `parts.js`): its
+    /// package cut in at least two slices (the joiner wants n ≥ 2), each slice the bytes of a part
+    /// `{ __dotrino_part: {id, i, n}, d }`, every part sealed on its own.
+    private func sealedParts(_ payload: JSON, keys: [String], max partMax: Int) throws -> [Data] {
+        let whole = BinPack.pack(payload)
+        let n = max(2, (whole.count + partMax - 1) / partMax)
+        let size = (whole.count + n - 1) / n
+        let id = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        return try (0..<n).map { i in
+            let slice = whole.subdata(in: (whole.startIndex + min(whole.count, i * size))..<(whole.startIndex + min(whole.count, (i + 1) * size)))
+            let head: JSON = [MessageParts.tag: ["id": .string(id), "i": .int(Int64(i)), "n": .int(Int64(n))], "d": BinPack.ref(0, slice.count)]
+            return try sealing.sealBinary(packed: BinPack.pack(head, [slice]), to: keys)
+        }
     }
 
     /// NETWORK STATS: how much came in and went out, per connection, and by which road — what
@@ -591,13 +608,21 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     }
 
     /// Sealed, BY PUBKEY (the proxy's 24 h offline queue). `quiet`: queue without ringing. More
-    /// than one part (768 KB) cannot wait in the proxy: it goes through the profile's mailbox, and
-    /// without one it fails with `needs-direct-or-config` (send it by token to go direct).
+    /// than one part (768 KB) goes through the profile's mailbox; without one, in parts through the
+    /// proxy up to 8 MB; more than that fails with `needs-direct-or-config` (send it by token to go direct).
     public func sendSealed(toPubkey pubkey: String, _ payload: JSON, recipientEncPubs: [String] = [], quiet: Bool = false) async throws {
         let c = try live()
         let keys = recipientEncPubs.isEmpty ? [try await c.encPubOf(pubkey)] : recipientEncPubs
         let sealed = try sealing.sealBinary(payload, to: keys)
-        if sealed.count > Mailbox.proxyPartBytes { try await sendViaMailbox(pubkey, payload, size: sealed.count, keys: keys); return }
+        if sealed.count > Mailbox.proxyPartBytes {
+            if lock.withLock({ transport }) != nil { try await sendViaMailbox(pubkey, payload, size: sealed.count, keys: keys); return }
+            guard sealed.count <= Mailbox.queueMaxBytes else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
+            for part in try sealedParts(payload, keys: keys, max: Mailbox.proxyPartBytes) {
+                try c.sendByPubkey(pubkey, body: part, quiet: quiet, toApp: app)
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return
+        }
         try c.sendByPubkey(pubkey, body: sealed, quiet: quiet, toApp: app)   // to the SAME app on their side
     }
 

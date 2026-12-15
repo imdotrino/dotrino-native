@@ -142,7 +142,7 @@ final class MailboxTests: XCTestCase {
     func testTheNoRoadErrorSaysTheSameNetworkWorks() {
         let e = Mailbox.needsDirectOrConfig(900_000, bin: true)
         XCTAssertEqual(e.code, "needs-direct-or-config")
-        XCTAssertTrue(e.description.contains("it works on the same network (direct WebRTC)"))
+        XCTAssertTrue(e.description.contains("works on the same network (direct WebRTC)"))
     }
 }
 

@@ -75,6 +75,6 @@ class MailboxTest {
     @Test fun theNoRoadErrorSaysTheSameNetworkWorks() {
         val e = Mailbox.needsDirectOrConfig(900_000, true)
         assertEquals("needs-direct-or-config", e.code)
-        assertTrue(e.message!!.contains("it works on the same network (direct WebRTC)"))
+        assertTrue(e.message!!.contains("works on the same network (direct WebRTC)"))
     }
 }

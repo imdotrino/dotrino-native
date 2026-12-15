@@ -10,8 +10,12 @@ public enum Mailbox {
     public static let tag = "__dotrino_mailbox"
     /// The most accepted from a mailbox (as much as is accepted rejoining parts).
     public static let maxBytes: Int64 = 512 * 1024 * 1024
-    /// `PROXY_PART_BYTES`: what passes this never goes through the proxy.
+    /// `PROXY_PART_BYTES`: one message of the proxy. What passes it goes in parts (owner, 2026-12-15).
     public static let proxyPartBytes = 768 * 1024
+    /// `RELAY_MAX_BYTES`: the most that goes through the proxy LIVE, in parts (25 MB of file).
+    public static let relayMaxBytes = 25 * 1024 * 1024 + 64 * 1024
+    /// `QUEUE_MAX_BYTES`: the most that WAITS in the proxy's queue, in parts (8 MB of file).
+    public static let queueMaxBytes = 8 * 1024 * 1024 + 64 * 1024
     /// `DIRECT_WAIT_MS`: how long something big waits for a direct channel before the mailbox.
     public static let directWait: TimeInterval = 10
     /// The download is counted in blocks of 64 KiB, not bytes (`MAILBOX_PROGRESS_BLOCK` in mailbox.js).
@@ -25,7 +29,7 @@ public enum Mailbox {
 
     /// Something big with no road (§5). It says the same network works.
     public static func needsDirectOrConfig(_ len: Int, bin: Bool) -> MailboxError {
-        MailboxError("\(len) \(bin ? "bytes" : "chars"): more than 768 KB does not go through the proxy; it works on the same network (direct WebRTC), over Bluetooth, or with a TURN server or a mailbox set up in your vault",
+        MailboxError("\(len) \(bin ? "bytes" : "chars"): the proxy carries at most 25 MB live and 8 MB waiting for a device that is offline; more than that works on the same network (direct WebRTC), over Bluetooth, or with a TURN server or a mailbox set up in your vault",
                      code: "needs-direct-or-config")
     }
 

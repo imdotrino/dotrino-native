@@ -697,9 +697,9 @@ class ProxyConnection(
             traffic.peer(false, d.route(token) ?: "webrtc", token, peerPubkey ?: pubkeyOfToken(token), body.size)
             return
         }
-        // More than one part never goes through the proxy (transport design §1). A bare
-        // connection has no mailbox: open the direct channel first, or use a [SealedSession].
-        if (body.size > Mailbox.PROXY_PART_BYTES) { d?.upgrade(token); throw Mailbox.needsDirectOrConfig(body.size, true) }
+        // A bare connection does not split in parts nor has a mailbox: more than one part needs
+        // the direct channel open first, or a [SealedSession] (which goes in parts by the proxy).
+        if (body.size > Mailbox.PROXY_PART_BYTES) { d?.upgrade(token); throw Mailbox.MailboxError("${body.size} bytes: a bare connection does not split in parts; use a SealedSession, or open the direct channel first", "needs-direct-or-config") }
         if (peerPubkey != null) sendToOrElse(token, body) { runCatching { sendByPubkey(peerPubkey, body, toApp = app) } }
         else sendTo(listOf(token), body)
         d?.upgrade(token)
