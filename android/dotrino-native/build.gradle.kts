@@ -29,7 +29,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    testOptions { unitTests.isReturnDefaultValues = false }
+    testOptions {
+        unitTests.isReturnDefaultValues = false
+        // El buzón en partes se prueba con más de 128 MB (dos partes de 64 MB y un trozo).
+        unitTests.all { it.maxHeapSize = "2g" }
+    }
     // Los MISMOS vectores de oro que prueba iOS: un solo archivo, sacado del pilar JS.
     sourceSets["test"].resources.srcDir("../../Tests/DotrinoNativeTests/Resources")
 }

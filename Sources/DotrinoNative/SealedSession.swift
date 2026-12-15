@@ -455,7 +455,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         // WHAT COMES DOWN IS COUNTED TOO (`Arriving`), like the parts: without this a file through the
         // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
-        let id = "mb-" + String((notice["sha256"]?.string ?? "").prefix(16))
+        let id = "mb-" + String((notice["sha256"]?.string ?? notice["parts"]?.array?.first?["sha256"]?.string ?? "").prefix(16))
         let block = Mailbox.progressBlock
         let of = max(1, Int(((notice["size"]?.int ?? 0) + block - 1) / block))
         let counter = BlockCounter()

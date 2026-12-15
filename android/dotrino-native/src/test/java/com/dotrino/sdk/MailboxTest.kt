@@ -77,4 +77,24 @@ class MailboxTest {
         assertEquals("needs-direct-or-config", e.code)
         assertTrue(e.message!!.contains("works on the same network (direct WebRTC)"))
     }
+
+    @Test fun moreThanOnePartGoesInPartsAndJoinsWhole() = runBlocking {
+        var n = 0
+        val many = object : ProfileTransport.Source {
+            override suspend fun ice() = throw ProfileTransport.TransportError("no", "no-turn")
+            override suspend fun mailbox(): ProfileTransport.MailboxUrls { val k = "p${n++}"; return ProfileTransport.MailboxUrls("https://box.example/$k?sig=put", "https://box.example/$k?sig=get", k, 50L + n) }
+        }
+        val bytes = ByteArray(Mailbox.PART_BYTES * 2 + 5) { (it % 253).toByte() }
+        val notice = Mailbox.post(many, bytes, "bin", http)
+        val parts = notice["parts"] as kotlinx.serialization.json.JsonArray
+        assertEquals(3, parts.size)
+        assertEquals(51L, notice["expires"]!!.jsonPrimitive.content.toLong())
+        var last = 0L
+        val (kind, got) = Mailbox.fetch(notice, http) { last = it }
+        assertEquals("bin", kind)
+        assertArrayEquals(bytes, got)
+        assertEquals(notice["size"]!!.jsonPrimitive.content.toLong(), last)
+        val swapped = JsonObject(notice + ("parts" to kotlinx.serialization.json.JsonArray(listOf(parts[1], parts[0], parts[2]))))
+        code("mailbox-bad-content") { Mailbox.fetch(swapped, http) }
+    }
 }

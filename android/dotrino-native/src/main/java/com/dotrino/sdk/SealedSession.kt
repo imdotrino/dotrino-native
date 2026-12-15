@@ -451,7 +451,8 @@ class SealedSession(
         // WHAT COMES DOWN IS COUNTED TOO ([Arriving]), like the parts: without this a file through the
         // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
-        val id = "mb-" + ((notice["sha256"] as? JsonPrimitive)?.content ?: "").take(16)
+        val firstPart = (notice["parts"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject
+        val id = "mb-" + ((notice["sha256"] as? JsonPrimitive)?.content ?: (firstPart?.get("sha256") as? JsonPrimitive)?.content ?: "").take(16)
         fun blocks(n: Long) = ((n + Mailbox.PROGRESS_BLOCK - 1) / Mailbox.PROGRESS_BLOCK).toInt()
         val of = blocks((notice["size"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(1)
         var last = -1

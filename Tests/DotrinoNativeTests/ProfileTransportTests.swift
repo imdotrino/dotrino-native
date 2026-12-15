@@ -107,6 +107,29 @@ final class MailboxTests: XCTestCase {
         XCTAssertEqual(kind, "bin"); XCTAssertEqual(got, bytes)
     }
 
+    final class ManySrc: ProfileTransport.Source, @unchecked Sendable {
+        var n = 0
+        func ice() async throws -> ProfileTransport.Ice { throw ProfileTransport.TransportError("no", code: "no-turn") }
+        func mailbox() async throws -> ProfileTransport.MailboxUrls {
+            let k = "p\(n)"; n += 1
+            return ProfileTransport.MailboxUrls(put: "https://box.example/\(k)?sig=put", get: "https://box.example/\(k)?sig=get", key: k, expires: Int64(50 + n))
+        }
+    }
+
+    func testMoreThanOnePartGoesInPartsAndJoinsWhole() async throws {
+        var bytes = Data(count: Mailbox.partBytes * 2 + 5)
+        for i in stride(from: 0, to: bytes.count, by: 4096) { bytes[i] = UInt8(i % 253) }
+        let notice = try await Mailbox.post(ManySrc(), bytes, kind: "bin", http: http)
+        let parts = try XCTUnwrap(notice["parts"]?.array)
+        XCTAssertEqual(parts.count, 3)
+        XCTAssertEqual(notice["expires"]?.int, 51)
+        let (kind, got) = try await Mailbox.fetch(notice, http: http)
+        XCTAssertEqual(kind, "bin"); XCTAssertEqual(got, bytes)
+        var swapped = notice.object!; swapped["parts"] = .array([parts[1], parts[0], parts[2]])
+        let http = self.http
+        await code("mailbox-bad-content") { _ = try await Mailbox.fetch(.object(swapped), http: http) }
+    }
+
     func testTheDownloadSaysHowMuchHasCome() async throws {
         let bytes = Data((0..<300_000).map { UInt8($0 % 7) })
         let notice = try await Mailbox.post(Src(), bytes, kind: "bin", http: http)
