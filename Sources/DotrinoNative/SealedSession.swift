@@ -86,6 +86,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     }
     /// What is being downloaded from the mailbox now, by `<who sealed>|<message id>`.
     private var fetching = Set<String>()
+    /// The queue's acknowledgements of the parts, until the message is whole.
+    private var partAcks: [String: [ProxyConnection.QueueAck]] = [:]
     /// Ask my devices again (e.g. when the app comes back to the foreground).
     public func cdnAsk() async throws { try await lock.withLock({ conn })?.cdnAsk() }
     private var closed = false
@@ -269,14 +271,20 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         guard let (id, n) = MessageParts.head(of: head) else { return try add() }
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
         let key = "\(sender)|\(id)"
+        // Each part from the queue is acknowledged once the message is whole (or failed): if the app
+        // dies halfway, the proxy hands over again the ones that had arrived.
+        if let a = inc.ack { a.hold(); lock.withLock { partAcks[key, default: []].append(a) } }
+        let releaseParts = { [self] in (lock.withLock { partAcks.removeValue(forKey: key) } ?? []).forEach { $0.release() } }
         let whole: JSON?
         do { whole = try add() } catch {
+            releaseParts()
             if lock.withLock({ arrivingFrom.removeValue(forKey: key) }) != nil {
                 arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: 0, of: n, failed: true))
             }
             throw error
         }
         if let whole {
+            releaseParts()
             lock.withLock { _ = arrivingFrom.removeValue(forKey: key) }
             arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: n, of: n, done: true))
             return whole
@@ -320,7 +328,9 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                     try await c.connect()
                     _ = c.onMessage { [weak self, weak c] inc in
                         guard let self, let c else { return }
-                        Task { await self.deliver(c, inc) }
+                        // The queue's acknowledgement waits for the envelope to be opened and handed over.
+                        inc.ack?.hold()
+                        Task { await self.deliver(c, inc); inc.ack?.release() }
                     }
                     _ = c.onEvent { [weak self] e in
                         guard let self else { return }
@@ -423,7 +433,14 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         guard payload.object != nil else { onWarn("dropped a sealed payload that is not an object", nil); return }
         if Mailbox.isNotice(payload) {
-            Task { await self.fetchMailbox(c, inc, payload, sender: senderEncPub) }
+            // The notice from the queue is acknowledged when the file came down whole; a passing
+            // failure (no network) keeps it in the proxy for the next connection.
+            let ack = inc.ack
+            ack?.hold()
+            Task {
+                if !(await self.fetchMailbox(c, inc, payload, sender: senderEncPub)) { ack?.keep() }
+                ack?.release()
+            }
             return
         }
         emit(c, inc, payload, senderEncPub: senderEncPub, viaMailbox: false)
@@ -439,19 +456,22 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     /// Downloads what a notice points to, checks and decrypts it with the notice's key, and delivers
     /// it. The notice came sealed: it says who sent it and carries the hash and the key. What comes
     /// out is the message itself (another notice inside is not followed).
-    private func fetchMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
+    /// True when it is over (handed over, already here, or a notice that will never come down); false on a passing failure.
+    private func fetchMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async -> Bool {
         // WHAT IS ALREADY HERE IS NOT DOWNLOADED AGAIN (`hasMessage`). A notice with no id (from before
         // proxy-client 0.71.0) is downloaded as always.
-        guard let mid = Mailbox.messageId(notice) else { await downloadMailbox(c, inc, notice, sender: sender); return }
+        guard let mid = Mailbox.messageId(notice) else { return await downloadMailbox(c, inc, notice, sender: sender) }
         let key = "\(sender)|\(mid)"
-        guard lock.withLock({ fetching.insert(key).inserted }) else { return }
+        // Already coming down (another copy of the same notice): this one is acknowledged, the other brings the file.
+        guard lock.withLock({ fetching.insert(key).inserted }) else { return true }
         defer { lock.withLock { _ = fetching.remove(key) } }
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
-        if let has = hasMessage, await has(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: mid, got: 0, of: 1)) { return }
-        await downloadMailbox(c, inc, notice, sender: sender)
+        if let has = hasMessage, await has(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: mid, got: 0, of: 1)) { return true }
+        return await downloadMailbox(c, inc, notice, sender: sender)
     }
 
-    private func downloadMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async {
+    @discardableResult
+    private func downloadMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String) async -> Bool {
         // WHAT COMES DOWN IS COUNTED TOO (`Arriving`), like the parts: without this a file through the
         // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
         let claimed = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
@@ -469,14 +489,16 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         let kind: String, plain: Data
         do { (kind, plain) = try await Mailbox.fetch(notice, http: http, download: download, onProgress: progress) } catch {
             arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: max(counter.last, 0), of: of, failed: true))
-            onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error); return
+            onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error)
+            return !Mailbox.transient(error)
         }
         arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: of, of: of, done: true))
         let payload: JSON? = kind == "bin" ? (try? BinPack.unpack(plain))?.resolved() : (try? JSON.parse(plain))
         guard let payload, payload.object != nil, !Mailbox.isNotice(payload) else {
-            onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return
+            onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return true
         }
         emit(c, inc, payload, senderEncPub: sender, viaMailbox: true)
+        return true
     }
 
     /// Waits up to `seconds` for a direct channel with `token` (opening one underneath).

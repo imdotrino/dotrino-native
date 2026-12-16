@@ -35,7 +35,19 @@ object Mailbox {
     /** The download is counted in blocks of 64 KiB, not bytes: `got * 100` must fit an Int with 512 MB (as `MAILBOX_PROGRESS_BLOCK` in mailbox.js). */
     const val PROGRESS_BLOCK = 64 * 1024
 
-    class MailboxError(message: String, val code: String) : Exception(message)
+    class MailboxError(message: String, val code: String, val status: Int? = null) : Exception(message)
+
+    /**
+     * Did it fail for something that can pass on its own? No network, a cut halfway, or the bucket
+     * with a 5xx/429 do: the notice is tried again (the queue's is not acknowledged). A bad notice,
+     * content that does not match, or a 4xx (the URL expired, the object is gone) do not.
+     */
+    fun transient(e: Throwable): Boolean {
+        val m = e as? MailboxError ?: return true
+        if (m.code != "mailbox-fetch-failed") return false
+        val st = m.status ?: return true
+        return st >= 500 || st == 429 || st == 408
+    }
 
     /** Something big with no road (§5). It says the same network works: the first thing a user can do without setting anything up. */
     fun needsDirectOrConfig(len: Int, bin: Boolean) = MailboxError(
@@ -144,7 +156,7 @@ object Mailbox {
         for ((i, part) in list.withIndex()) {
             val (get, sha, size) = part
             val (status, bytes) = http.download(get, size) { got -> onProgress(done + got) }
-            if (status !in 200..299) throw MailboxError("mailbox: the download of part ${i + 1} of $n failed ($status)", "mailbox-fetch-failed")
+            if (status !in 200..299) throw MailboxError("mailbox: the download of part ${i + 1} of $n failed ($status)", "mailbox-fetch-failed", status)
             if (bytes.size.toLong() != size) throw MailboxError("mailbox: part ${i + 1} has ${bytes.size} bytes, the notice said $size", "mailbox-bad-content")
             if (sha256Hex(bytes) != sha) throw MailboxError("mailbox: the hash of part ${i + 1} does not match", "mailbox-bad-content")
             val chunk = try { gcm(javax.crypto.Cipher.DECRYPT_MODE, key, partNonce(iv, i), bytes, partAad(i, n)) } catch (e: Exception) {
@@ -183,7 +195,7 @@ object Mailbox {
         val iv = runCatching { unb64.decode(s("iv")) }.getOrNull()
         if (key == null || key.size != 32 || iv == null || iv.size != 12) throw MailboxError("mailbox: the notice has a bad key", "mailbox-bad-notice")
         val (status, bytes) = http.download(get!!, size, onProgress)
-        if (status !in 200..299) throw MailboxError("mailbox: the download failed ($status)", "mailbox-fetch-failed")
+        if (status !in 200..299) throw MailboxError("mailbox: the download failed ($status)", "mailbox-fetch-failed", status)
         if (bytes.size.toLong() != size) throw MailboxError("mailbox: got ${bytes.size} bytes, the notice said $size", "mailbox-bad-content")
         if (sha256Hex(bytes) != sha) throw MailboxError("mailbox: the hash does not match", "mailbox-bad-content")
         val plain = try { gcm(javax.crypto.Cipher.DECRYPT_MODE, key, iv, bytes) } catch (e: Exception) {

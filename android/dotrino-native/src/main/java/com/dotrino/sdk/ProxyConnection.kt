@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -102,7 +103,25 @@ class ProxyConnection(
         val queuedAt: Long? = null,
         /** The package it came in, when it came binary ([BinPack]); a binary sealed envelope is opened from here. */
         val packed: BinPack.Packed? = null,
+        /** The queue's acknowledgement, when it came from the queue with a `qid` ([QueueAck]). */
+        val ack: QueueAck? = null,
     )
+
+    /**
+     * THE QUEUE'S ACKNOWLEDGEMENT (websocket-proxy ≥ 1.16.0; dueño, 2026-12-15: the phone woken by the
+     * ring died with the queue in memory and the message was gone). What comes from the queue with a
+     * `qid` stays in the proxy until it is acknowledged. It goes when the last hold is released: the
+     * connection holds it while its listeners run, and whoever finishes later (opening the envelope,
+     * the mailbox, the parts) holds it too. [keep] cancels it: not acknowledged, the proxy hands it
+     * over again on the next connection (a passing failure, like the mailbox with no network).
+     */
+    class QueueAck internal constructor(private val send: () -> Unit) {
+        private val holds = java.util.concurrent.atomic.AtomicInteger(1)
+        private val over = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun hold() { holds.incrementAndGet() }
+        fun release() { if (holds.decrementAndGet() <= 0 && over.compareAndSet(false, true)) send() }
+        fun keep() { over.set(true) }
+    }
 
     class ProxyError(message: String, val code: String) : Exception(message)
 
@@ -210,45 +229,8 @@ class ProxyConnection(
                 connected.complete(t)
             }
             "message" -> {
-                val raw = o["message"] ?: return
-                if (raw is JsonPrimitive && raw.isString) {
-                    val fpk = o["from_publickey"]?.jsonPrimitive?.content
-                    cdnNoteSeen(cdnHash(raw.content), fpk)
-                    cdnKeepReceived(raw.content, null, fpk)
-                }
-                val payload = when (raw) {
-                    is JsonObject -> raw
-                    is JsonPrimitive -> try { json.parseToJsonElement(raw.content) as? JsonObject } catch (_: Exception) { null }
-                    else -> null
-                } ?: return
-                val from = o["from"]?.jsonPrimitive?.content
-                traffic.peer(true, "proxy", from, o["from_publickey"]?.jsonPrimitive?.content ?: from?.let { tokenPubkeys[it] },
-                    utf8Length(if (raw is JsonPrimitive) raw.content else raw.toString()))
-                // The greeting is the transport's: it is answered here and never reaches the app.
-                if ((payload["t"] as? JsonPrimitive)?.content == HELLO_TAG) {
-                    if (from != null) onHello(from, payload)
-                    return
-                }
-                // The account's CDN: the transport's too.
-                if ((payload["t"] as? JsonPrimitive)?.content == CDN_TAG) {
-                    onCdn(from, o["from_publickey"]?.jsonPrimitive?.content, payload)
-                    return
-                }
-                // The direct road's signalling is a transport control frame: to WebRTC, not the app.
-                // With no direct road of its own (a `SealedSession` keeps it), it goes on to the
-                // listeners: the session hands it to ITS road. Dropping it here left the session's
-                // WebRTC deaf (the `start` and the SDP never arrived) and nothing ever went direct.
-                val d = direct
-                if (d != null && (payload["t"] as? JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
-                    if (from != null) d.handleSignal(from, payload)
-                    return
-                }
-                val inc = Incoming(
-                    from, o["from_publickey"]?.jsonPrimitive?.content, payload,
-                    queued = o["queued"]?.jsonPrimitive?.content == "true",
-                    queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull(),
-                )
-                listeners.forEach { runCatching { it(inc) } }
+                val ack = ackFor(o)
+                try { onTextMessage(o, ack) } finally { ack?.release() }
             }
             "disconnected" -> {
                 val t = o["token"]?.jsonPrimitive?.content ?: return
@@ -275,15 +257,65 @@ class ProxyConnection(
         }
     }
 
+    /** A directed text message from the proxy; [ack] is the queue's, released by the caller after the listeners. */
+    private fun onTextMessage(o: JsonObject, ack: QueueAck?) {
+        val raw = o["message"] ?: return
+        if (raw is JsonPrimitive && raw.isString) {
+            val fpk = o["from_publickey"]?.jsonPrimitive?.content
+            cdnNoteSeen(cdnHash(raw.content), fpk)
+            cdnKeepReceived(raw.content, null, fpk)
+        }
+        val payload = when (raw) {
+            is JsonObject -> raw
+            is JsonPrimitive -> try { json.parseToJsonElement(raw.content) as? JsonObject } catch (_: Exception) { null }
+            else -> null
+        } ?: return
+        val from = o["from"]?.jsonPrimitive?.content
+        traffic.peer(true, "proxy", from, o["from_publickey"]?.jsonPrimitive?.content ?: from?.let { tokenPubkeys[it] },
+            utf8Length(if (raw is JsonPrimitive) raw.content else raw.toString()))
+        // The greeting is the transport's: it is answered here and never reaches the app.
+        if ((payload["t"] as? JsonPrimitive)?.content == HELLO_TAG) {
+            if (from != null) onHello(from, payload)
+            return
+        }
+        // The account's CDN: the transport's too.
+        if ((payload["t"] as? JsonPrimitive)?.content == CDN_TAG) {
+            onCdn(from, o["from_publickey"]?.jsonPrimitive?.content, payload)
+            return
+        }
+        // The direct road's signalling is a transport control frame: to WebRTC, not the app.
+        // With no direct road of its own (a `SealedSession` keeps it), it goes on to the
+        // listeners: the session hands it to ITS road. Dropping it here left the session's
+        // WebRTC deaf (the `start` and the SDP never arrived) and nothing ever went direct.
+        val d = direct
+        if (d != null && (payload["t"] as? JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
+            if (from != null) d.handleSignal(from, payload)
+            return
+        }
+        val inc = Incoming(
+            from, o["from_publickey"]?.jsonPrimitive?.content, payload,
+            queued = o["queued"]?.jsonPrimitive?.content == "true",
+            queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull(),
+            ack = ack,
+        )
+        listeners.forEach { runCatching { it(inc) } }
+    }
+
     /**
      * A BINARY frame (websocket-proxy ≥ 1.6): the usual header and the `message` raw. The proxy
      * only sends messages this way; what does not open is dropped and said, never guessed.
      */
     private fun handleBinary(raw: ByteArray) {
         traffic.frame(true, raw.size)
+        var ack: QueueAck? = null
+        try { onBinaryMessage(raw) { ack = it } } finally { ack?.release() }
+    }
+
+    private fun onBinaryMessage(raw: ByteArray, gotAck: (QueueAck) -> Unit) {
         val inc = try {
             val (o, body) = BinPack.decodeFrame(raw)
             if (o["type"]?.jsonPrimitive?.content != "message") return
+            val ack = ackFor(o)?.also(gotAck)
             val from = o["from"]?.jsonPrimitive?.content
             val fromPubkey = o["from_publickey"]?.jsonPrimitive?.content
             traffic.peer(true, "proxy", from, fromPubkey ?: from?.let { tokenPubkeys[it] }, body.size)
@@ -291,7 +323,7 @@ class ProxyConnection(
             cdnKeepReceived(null, body, fromPubkey)
             incomingPackage(from, fromPubkey, body,
                 queued = o["queued"]?.jsonPrimitive?.content == "true",
-                queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull())
+                queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull())?.copy(ack = ack)
         } catch (e: BinPack.BadPack) {
             emit(Event.Undecodable(e.code, e.message ?: "")); null
         } ?: return
@@ -301,6 +333,27 @@ class ProxyConnection(
     private fun socket(): WebSocket {
         closed?.let { throw ProxyError(it, "disconnected") }
         return ws ?: throw ProxyError("not connected", "disconnected")
+    }
+
+    private val ackIds = java.util.Collections.synchronizedList(mutableListOf<Long>())
+    private val ackScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun ackFor(o: JsonObject): QueueAck? {
+        val qid = (o["qid"] as? JsonPrimitive)?.longOrNull ?: return null
+        return QueueAck { ackQueued(qid) }
+    }
+
+    /** The acknowledgements go together, in one frame. With the connection gone they do not: the proxy hands it over again. */
+    private fun ackQueued(qid: Long) {
+        ackIds.add(qid)
+        if (!ackScheduled.compareAndSet(false, true)) return
+        cdnScope.launch {
+            kotlinx.coroutines.delay(50)
+            ackScheduled.set(false)
+            val ids = synchronized(ackIds) { ackIds.toList().also { ackIds.clear() } }
+            if (ids.isEmpty()) return@launch
+            runCatching { send(buildJsonObject { put("type", "queue-ack"); put("ids", kotlinx.serialization.json.JsonArray(ids.map { JsonPrimitive(it) })) }) }
+        }
     }
 
     private fun send(frame: JsonObject) {
@@ -373,6 +426,8 @@ class ProxyConnection(
         request(buildJsonObject {
             put("type", "identify"); put("data", data); put("signature", sign(data))
             if (app != null) put("app", app)
+            // What comes from the queue is acknowledged once it reached the app (proxy ≥ 1.16.0).
+            put("queueAck", true)
         })
         myPublickey = publickey
         // The queue was handed over on identifying; NOW ask the account's other devices what they

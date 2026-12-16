@@ -39,7 +39,18 @@ public enum Mailbox {
     public struct MailboxError: Error, CustomStringConvertible {
         public let description: String
         public let code: String
-        public init(_ d: String, code: String) { description = d; self.code = code }
+        public let status: Int?
+        public init(_ d: String, code: String, status: Int? = nil) { description = d; self.code = code; self.status = status }
+    }
+
+    /// Did it fail for something that can pass on its own? No network, a cut halfway, or the bucket
+    /// with a 5xx/429 do: the notice is tried again (the queue's is not acknowledged). A bad notice,
+    /// content that does not match, or a 4xx (the URL expired, the object is gone) do not.
+    public static func transient(_ e: Error) -> Bool {
+        guard let m = e as? MailboxError else { return true }
+        guard m.code == "mailbox-fetch-failed" else { return false }
+        guard let st = m.status else { return true }
+        return st >= 500 || st == 429 || st == 408
     }
 
     /// Something big with no road (§5). It says the same network works.
@@ -123,7 +134,7 @@ public enum Mailbox {
             let (status, bytes): (Int, Data)
             if let download { (status, bytes) = try await download(get, size, { onProgress(base + $0) }) }
             else { (status, bytes) = try await http("GET", get, [:], nil); onProgress(base + Int64(bytes.count)) }
-            guard (200..<300).contains(status) else { throw MailboxError("mailbox: the download of part \(i + 1) of \(n) failed (\(status))", code: "mailbox-fetch-failed") }
+            guard (200..<300).contains(status) else { throw MailboxError("mailbox: the download of part \(i + 1) of \(n) failed (\(status))", code: "mailbox-fetch-failed", status: status) }
             guard Int64(bytes.count) == size else { throw MailboxError("mailbox: part \(i + 1) has \(bytes.count) bytes, the notice said \(size)", code: "mailbox-bad-content") }
             guard Crypto.sha256Hex(bytes) == sha else { throw MailboxError("mailbox: the hash of part \(i + 1) does not match", code: "mailbox-bad-content") }
             guard let box = try? AES.GCM.SealedBox(nonce: try partNonce(iv, i), ciphertext: bytes.dropLast(16), tag: bytes.suffix(16)),
@@ -165,7 +176,7 @@ public enum Mailbox {
         let (status, bytes): (Int, Data)
         if let download { (status, bytes) = try await download(get, size, onProgress) }
         else { (status, bytes) = try await http("GET", get, [:], nil); onProgress(Int64(bytes.count)) }
-        guard (200..<300).contains(status) else { throw MailboxError("mailbox: the download failed (\(status))", code: "mailbox-fetch-failed") }
+        guard (200..<300).contains(status) else { throw MailboxError("mailbox: the download failed (\(status))", code: "mailbox-fetch-failed", status: status) }
         guard Int64(bytes.count) == size else { throw MailboxError("mailbox: got \(bytes.count) bytes, the notice said \(size)", code: "mailbox-bad-content") }
         guard Crypto.sha256Hex(bytes) == sha else { throw MailboxError("mailbox: the hash does not match", code: "mailbox-bad-content") }
         guard bytes.count > 16, let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: bytes.dropLast(16), tag: bytes.suffix(16)),

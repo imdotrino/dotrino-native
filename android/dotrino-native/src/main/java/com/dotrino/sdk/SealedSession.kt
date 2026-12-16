@@ -108,6 +108,8 @@ class SealedSession(
      * and nothing is delivered; the app sends the receipt. Check who it is from with `Friends.sender`.
      */
     @Volatile var hasMessage: (suspend (Arriving) -> Boolean)? = null
+    /** The queue's acknowledgements of the parts, until the message is whole. */
+    private val partAcks = java.util.concurrent.ConcurrentHashMap<String, MutableList<ProxyConnection.QueueAck>>()
     /** What is being downloaded from the mailbox now, by `<who sealed>|<message id>`. */
     private val fetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
@@ -280,11 +282,17 @@ class SealedSession(
         val (id, n) = MessageParts.headOf(head) ?: return add()
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
         val key = "$sender|$id"
+        // Each part from the queue is acknowledged once the message is whole (or failed): if the app
+        // dies halfway, the proxy hands over again the ones that had arrived.
+        inc.ack?.let { it.hold(); partAcks.getOrPut(key) { java.util.Collections.synchronizedList(mutableListOf()) }.add(it) }
+        fun releaseParts() { partAcks.remove(key)?.let { l -> synchronized(l) { l.toList() }.forEach { it.release() } } }
         val whole = try { add() } catch (e: MessageParts.PartError) {
+            releaseParts()
             if (arrivingFrom.remove(key) != null) arriving(Arriving(inc.from, claimed, sender, id, 0, n, failed = true))
             throw e
         }
         if (whole != null) {
+            releaseParts()
             arrivingFrom.remove(key)
             arriving(Arriving(inc.from, claimed, sender, id, n, n, done = true))
             return whole
@@ -319,7 +327,8 @@ class SealedSession(
                 val c = ProxyConnection(u, app, traffic)   // this app, for rings and the queue
                 try {
                     c.connect()
-                    c.onMessage { inc -> scope.launch { deliver(c, inc) } }
+                    // The queue's acknowledgement waits for the envelope to be opened and handed over.
+                    c.onMessage { inc -> inc.ack?.hold(); scope.launch { try { deliver(c, inc) } finally { inc.ack?.release() } } }
                     c.onEvent { e ->
                         // A peer that left takes its direct channel with it (tokens are not reused).
                         if (e is ProxyConnection.Event.PeerGone) runCatching { direct?.close(e.token) }
@@ -415,7 +424,15 @@ class SealedSession(
         }
         if (payload !is JsonObject) { onWarn("dropped a sealed payload that is not an object", null); return }
         if (Mailbox.isNotice(payload)) {
-            scope.launch { fetchMailbox(c, inc, payload, senderEncPub) }
+            // The notice from the queue is acknowledged when the file came down whole; a passing
+            // failure (no network) keeps it in the proxy for the next connection.
+            val ack = inc.ack
+            ack?.hold()
+            scope.launch {
+                val done = try { fetchMailbox(c, inc, payload, senderEncPub) } catch (e: Exception) { false }
+                if (!done) ack?.keep()
+                ack?.release()
+            }
             return
         }
         emit(c, inc, payload, senderEncPub, viaMailbox = false)
@@ -432,22 +449,24 @@ class SealedSession(
      * it. The notice came sealed: it says who sent it and carries the hash and the key. What comes
      * out is the message itself (not another notice: that is not followed).
      */
-    private suspend fun fetchMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
+    /** True when it is over (handed over, already here, or a notice that will never come down); false on a passing failure. */
+    private suspend fun fetchMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String): Boolean {
         // WHAT IS ALREADY HERE IS NOT DOWNLOADED AGAIN ([hasMessage]). A notice with no id (from before
         // proxy-client 0.71.0) is downloaded as always.
         val mid = Mailbox.messageId(notice) ?: return downloadMailbox(c, inc, notice, sender)
         val key = "$sender|$mid"
-        if (!fetching.add(key)) return
+        // Already coming down (another copy of the same notice): this one is acknowledged, the other brings the file.
+        if (!fetching.add(key)) return true
         try {
             val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
             val had = try { hasMessage?.invoke(Arriving(inc.from, claimed, sender, mid, 0, 1)) ?: false } catch (e: Exception) {
-                onWarn("could not tell whether a message is already here", e); return
+                onWarn("could not tell whether a message is already here", e); return false
             }
-            if (!had) downloadMailbox(c, inc, notice, sender)
+            return had || downloadMailbox(c, inc, notice, sender)
         } finally { fetching.remove(key) }
     }
 
-    private suspend fun downloadMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String) {
+    private suspend fun downloadMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String): Boolean {
         // WHAT COMES DOWN IS COUNTED TOO ([Arriving]), like the parts: without this a file through the
         // mailbox showed no «receiving…» until it was whole. In blocks of 64 KiB; the id from the hash.
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
@@ -465,15 +484,17 @@ class SealedSession(
         progress(0)
         val (kind, plain) = try { Mailbox.fetch(notice, http, ::progress) } catch (e: Exception) {
             arriving(Arriving(inc.from, claimed, sender, id, last.coerceAtLeast(0), of, failed = true))
-            onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e); return
+            onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e)
+            return !Mailbox.transient(e)
         }
         arriving(Arriving(inc.from, claimed, sender, id, of, of, done = true))
         val payload = try {
             if (kind == "bin") BinPack.unpack(plain).resolved() as? JsonObject
             else kotlinx.serialization.json.Json.parseToJsonElement(String(plain, Charsets.UTF_8)) as? JsonObject
         } catch (e: Exception) { null }
-        if (payload == null || Mailbox.isNotice(payload)) { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", null); return }
+        if (payload == null || Mailbox.isNotice(payload)) { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", null); return true }
         emit(c, inc, payload, sender, viaMailbox = true)
+        return true
     }
 
     /** Waits up to [ms] for a direct channel with [token] (opening one underneath). */

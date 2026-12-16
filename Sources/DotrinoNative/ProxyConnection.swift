@@ -60,6 +60,59 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         public var queuedAt: Int64? = nil
         /// The package it came in, when it came binary (`BinPack`); a binary sealed envelope is opened from here.
         public var packed: BinPack.Packed? = nil
+        /// The queue's acknowledgement, when it came from the queue with a `qid` (`QueueAck`).
+        public var ack: QueueAck? = nil
+    }
+
+    /// THE QUEUE'S ACKNOWLEDGEMENT (websocket-proxy ≥ 1.16.0; dueño, 2026-12-15: the phone woken by
+    /// the ring died with the queue in memory and the message was gone). What comes from the queue with
+    /// a `qid` stays in the proxy until it is acknowledged. It goes when the last hold is released: the
+    /// connection holds it while its listeners run, and whoever finishes later (opening the envelope,
+    /// the mailbox, the parts) holds it too. `keep` cancels it: the proxy hands it over again on the
+    /// next connection (a passing failure, like the mailbox with no network).
+    public final class QueueAck: @unchecked Sendable {
+        private let lock = NSLock()
+        private var holds = 1
+        private var over = false
+        private let send: () -> Void
+        init(_ send: @escaping () -> Void) { self.send = send }
+        public func hold() { lock.withLock { holds += 1 } }
+        public func release() {
+            let go: Bool = lock.withLock {
+                holds -= 1
+                guard holds <= 0, !over else { return false }
+                over = true
+                return true
+            }
+            if go { send() }
+        }
+        public func keep() { lock.withLock { over = true } }
+    }
+
+    private var ackIds: [Int64] = []
+    private var ackScheduled = false
+
+    private func ackFor(_ o: JSON) -> QueueAck? {
+        guard let qid = o["qid"]?.int else { return nil }
+        return QueueAck { [weak self] in self?.ackQueued(qid) }
+    }
+
+    /// The acknowledgements go together, in one frame. With the connection gone they do not: the proxy hands it over again.
+    private func ackQueued(_ qid: Int64) {
+        let schedule: Bool = lock.withLock {
+            ackIds.append(qid)
+            if ackScheduled { return false }
+            ackScheduled = true
+            return true
+        }
+        guard schedule else { return }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard let self else { return }
+            let ids: [Int64] = self.lock.withLock { let i = self.ackIds; self.ackIds = []; self.ackScheduled = false; return i }
+            guard !ids.isEmpty else { return }
+            try? self.send(["type": "queue-ack", "ids": .array(ids.map { .int($0) })])
+        }
     }
 
     /// What this library understands, said in the greeting (`SPEAKS` of the JS client). `binary`:
@@ -250,16 +303,20 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     /// only sends messages this way; what does not open is dropped and said, never guessed.
     private func handleBinary(_ raw: Data) {
         traffic.frame(incoming: true, bytes: raw.count)
-        let inc: Incoming?
+        var inc: Incoming?
+        var ack: QueueAck?
+        defer { ack?.release() }
         do {
             let (o, body) = try BinPack.decodeFrame(raw)
             guard o["type"]?.string == "message" else { return }
+            ack = ackFor(o)
             let from = o["from"]?.string
             let fromPk = o["from_publickey"]?.string
             traffic.peer(incoming: true, path: "proxy", token: from, pubkey: fromPk ?? from.flatMap { f in lock.withLock { tokenPubkeys[f] } }, bytes: body.count)
             cdnNoteSeen(Self.cdnHash(bytes: body), fromPk)
             cdnKeepReceived(text: nil, bytes: body, fromPk)
             inc = try Self.incomingPackage(from: from, fromPubkey: fromPk, body: body, queued: o["queued"]?.bool ?? false, queuedAt: o["queued_at"]?.int)
+            inc?.ack = ack
         } catch let e as BinPack.BadPack {
             emit(.undecodable(code: e.code, reason: e.description)); return
         } catch { return }
@@ -283,6 +340,9 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
             }
             connected.finish(.success(t))
         case "message":
+            // The queue's acknowledgement goes after the listeners (or now, if it does not reach them).
+            let ack = ackFor(o)
+            defer { ack?.release() }
             if case .string(let wire)? = o["message"] {
                 cdnNoteSeen(Self.cdnHash(text: wire), o["from_publickey"]?.string)
                 cdnKeepReceived(text: wire, bytes: nil, o["from_publickey"]?.string)
@@ -317,7 +377,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
                 return
             }
             let inc = Incoming(from: o["from"]?.string, fromPubkey: o["from_publickey"]?.string, payload: payload,
-                               queued: o["queued"]?.bool ?? false, queuedAt: o["queued_at"]?.int)
+                               queued: o["queued"]?.bool ?? false, queuedAt: o["queued_at"]?.int, ack: ack)
             lock.lock(); let ls = Array(listeners.values); lock.unlock()
             ls.forEach { $0(inc) }
         case "disconnected":
@@ -430,6 +490,8 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
                           "token": .string(t), "ts": .int(nowMs())]
         var msg: [String: JSON] = ["type": "identify", "data": data, "signature": .string(try sign(data))]
         if let app { msg["app"] = .string(app) }
+        // What comes from the queue is acknowledged once it reached the app (proxy ≥ 1.16.0).
+        msg["queueAck"] = .bool(true)
         try await request(msg)
         lock.withLock { myPublickey = publickey }
         // The queue was handed over on identifying; NOW ask the account's other devices what they
