@@ -38,4 +38,26 @@ class CdnTest {
         st.drop(to, listOf("h1"))
         assertEquals(null, st.get(to, "h1"))
     }
+
+    // ON DISK (dueño, 2026-12-15: «al menos entre los miembros del acta»): what the phone keeps for
+    // its account's other devices survives closing the app.
+    @Test fun storeOnDiskSurvivesAndForgets() {
+        val dir = java.nio.file.Files.createTempDirectory("cdn").toFile()
+        try {
+            val to = Cdn.recipientKey("PK-TABLET")
+            val now = System.currentTimeMillis()
+            Cdn.Store(dir = dir).apply {
+                put(Cdn.Kept("h1", to, "messenger", now, "{\"sealed\":1}", null, "PK-ANA"))
+                put(Cdn.Kept("h2", to, "messenger", now, null, byteArrayOf(1, 2, 3), "PK-ANA"))
+                put(Cdn.Kept("old", to, "messenger", now - Cdn.KEEP_MS - 1, "x", null, "PK-ANA"))
+            }
+            val again = Cdn.Store(dir = dir)
+            assertEquals(listOf("h1", "h2"), again.list(to, "messenger").sorted())
+            assertEquals("{\"sealed\":1}", again.get(to, "h1")?.text)
+            assertEquals(listOf<Byte>(1, 2, 3), again.get(to, "h2")?.bytes?.toList())
+            again.drop(to, listOf("h1"))
+            assertEquals(listOf("h2"), Cdn.Store(dir = dir).list(to, null))
+            assertEquals(1, dir.listFiles { f -> f.name.endsWith(".json") }!!.size)
+        } finally { dir.deleteRecursively() }
+    }
 }

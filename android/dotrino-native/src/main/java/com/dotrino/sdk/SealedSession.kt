@@ -108,6 +108,16 @@ class SealedSession(
      * and nothing is delivered; the app sends the receipt. Check who it is from with `Friends.sender`.
      */
     @Volatile var hasMessage: (suspend (Arriving) -> Boolean)? = null
+    /**
+     * What this phone keeps for the other devices of its account (the account's CDN), ONE for every
+     * reconnection: in memory until [keepCdnIn] puts it on disk. Before, each connection had its own
+     * and a reconnection forgot it.
+     */
+    @Volatile private var cdnStore = Cdn.Store()
+
+    /** Keeps the account's CDN in [dir], so it survives closing the app. Call it before [start]. */
+    fun keepCdnIn(dir: java.io.File) { cdnStore = Cdn.Store(dir = dir) }
+
     /** The queue's acknowledgements of the parts, until the message is whole. */
     private val partAcks = java.util.concurrent.ConcurrentHashMap<String, MutableList<ProxyConnection.QueueAck>>()
     /** What is being downloaded from the mailbox now, by `<who sealed>|<message id>`. */
@@ -324,7 +334,7 @@ class SealedSession(
             while (isActive && !closed) {
                 val u = url
                 setStatus(Status("connecting", u))
-                val c = ProxyConnection(u, app, traffic)   // this app, for rings and the queue
+                val c = ProxyConnection(u, app, traffic, cdnStore)   // this app, for rings and the queue
                 try {
                     c.connect()
                     // The queue's acknowledgement waits for the envelope to be opened and handed over.

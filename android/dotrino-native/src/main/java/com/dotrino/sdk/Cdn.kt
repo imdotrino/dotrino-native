@@ -74,22 +74,72 @@ object Cdn {
         val size: Long get() = text?.length?.toLong()?.times(2) ?: bytes?.size?.toLong() ?: 0
     }
 
-    /** The store, in memory. Thread-safe: every call holds its lock. */
-    class Store(private val keepMs: Long = KEEP_MS, private val maxBytes: Long = MAX_BYTES) {
+    /**
+     * The store. Thread-safe: every call holds its lock. With [dir] it is ON DISK (dueño, 2026-12-15:
+     * «al menos entre los miembros del acta»): what the phone received for the other devices of its
+     * account survives closing the app, and they get it when they ask. One file per envelope, the wire
+     * as it came (sealed: nothing is opened to keep it). Without [dir], in memory, as before.
+     */
+    class Store(private val keepMs: Long = KEEP_MS, private val maxBytes: Long = MAX_BYTES, private val dir: java.io.File? = null) {
         private val items = LinkedHashMap<String, Kept>()
         private var bytes = 0L
+
+        init {
+            if (dir != null) {
+                dir.mkdirs()
+                val now = System.currentTimeMillis()
+                val loaded = dir.listFiles { f -> f.name.endsWith(".json") }.orEmpty().mapNotNull { f ->
+                    val k = try { read(f.readText()) } catch (_: Exception) { null }
+                    if (k == null || now - k.ts >= keepMs) { f.delete(); null } else k
+                }.sortedBy { it.ts }
+                for (k in loaded) { items[k.to + "|" + k.h] = k; bytes += k.size }
+            }
+        }
+
+        private fun fileOf(key: String): java.io.File? = dir?.let { d ->
+            val hex = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            java.io.File(d, hex.take(32) + ".json")
+        }
+
+        private fun write(key: String, k: Kept) {
+            val f = fileOf(key) ?: return
+            val o = buildJsonObject {
+                put("h", k.h); put("to", k.to); k.app?.let { put("app", it) }; put("ts", k.ts); put("from", k.from)
+                k.text?.let { put("w", it) }
+                k.bytes?.let { put("b", java.util.Base64.getEncoder().encodeToString(it)) }
+            }
+            try {
+                val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+                tmp.writeText(o.toString())
+                if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            } catch (_: Exception) { /* in memory still: what does not reach the disk is only lost on closing */ }
+        }
+
+        private fun read(text: String): Kept? {
+            val o = json.parseToJsonElement(text) as? JsonObject ?: return null
+            fun s(n: String) = (o[n] as? JsonPrimitive)?.content
+            val h = s("h") ?: return null; val to = s("to") ?: return null; val from = s("from") ?: return null
+            val ts = s("ts")?.toLongOrNull() ?: return null
+            val bytes = s("b")?.let { java.util.Base64.getDecoder().decode(it) }
+            val w = s("w")
+            if (w == null && bytes == null) return null
+            return Kept(h, to, s("app"), ts, w, bytes, from)
+        }
+
+        private fun forget(key: String) { fileOf(key)?.delete() }
 
         @Synchronized fun put(k: Kept) {
             val key = k.to + "|" + k.h
             if (key in items) return
             items[key] = k
             bytes += k.size
+            write(key, k)
             val now = System.currentTimeMillis()
             val it = items.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
                 if (bytes <= maxBytes && now - e.value.ts < keepMs) continue
-                bytes -= e.value.size; it.remove()
+                bytes -= e.value.size; it.remove(); forget(e.key)
             }
         }
 
@@ -103,7 +153,7 @@ object Cdn {
             items[to + "|" + h]?.takeIf { System.currentTimeMillis() - it.ts < keepMs }
 
         @Synchronized fun drop(to: String, hashes: List<String>) {
-            for (h in hashes) items.remove(to + "|" + h)?.let { bytes -= it.size }
+            for (h in hashes) { val key = to + "|" + h; items.remove(key)?.let { bytes -= it.size; forget(key) } }
         }
     }
 }

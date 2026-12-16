@@ -49,6 +49,8 @@ class ProxyConnection(
     val app: String? = null,
     /** Where the traffic is counted ([TrafficStats]). A session passes ONE for all its reconnections. */
     val traffic: TrafficStats = TrafficStats(),
+    /** What it keeps for the account's other devices ([Cdn.Store]). A session passes ONE for all its reconnections. */
+    private val cdnStore: Cdn.Store = Cdn.Store(),
 ) {
     init { require(app == null || Regex("^[a-z0-9][a-z0-9-]{0,31}$").matches(app)) { "app: \"$app\" is not a valid app name" } }
 
@@ -445,7 +447,6 @@ class ProxyConnection(
 
     /** The other devices of my account (the acta's, as in «Your devices»), with their encryption key. */
     @Volatile var accountMembers: (suspend () -> List<LanSignals.Member>)? = null
-    private val cdnStore = Cdn.Store()
 
     /**
      * THE DIRECT ROAD for the CDN (proxy-client 0.68.0: the CDN goes by the ladder too). Set by
