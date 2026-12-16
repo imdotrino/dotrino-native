@@ -79,15 +79,18 @@ class ProxyConnection(
          */
         val SPEAKS = listOf("binary")
 
+        /** The road of a direct channel, as an [Incoming.via]: `bluetooth`, or `webrtc` (direct or through the profile's TURN). */
+        fun directVia(route: String?): String = if (route == "bluetooth") "bluetooth" else "webrtc"
+
         /**
          * A message that arrived as a PACKAGE (a binary frame, or binary over the direct road). A
          * binary sealed envelope keeps its references for [IdentitySealing.openBinary]; anything
          * else reaches the app with its bytes as base64. Null if it is not a package of an object.
          */
-        fun incomingPackage(from: String?, fromPubkey: String?, body: ByteArray, queued: Boolean = false, queuedAt: Long? = null): Incoming? {
+        fun incomingPackage(from: String?, fromPubkey: String?, body: ByteArray, queued: Boolean = false, queuedAt: Long? = null, via: String = "proxy"): Incoming? {
             val p = BinPack.unpack(body)
             val payload = (if (BinPack.isBinSealed(p)) p.json else p.resolved()) as? JsonObject ?: return null
-            return Incoming(from, fromPubkey, payload, queued, queuedAt, p)
+            return Incoming(from, fromPubkey, payload, queued, queuedAt, p, via = via)
         }
         private val http: OkHttpClient by lazy {
             OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
@@ -107,6 +110,11 @@ class ProxyConnection(
         val packed: BinPack.Packed? = null,
         /** The queue's acknowledgement, when it came from the queue with a `qid` ([QueueAck]). */
         val ack: QueueAck? = null,
+        /**
+         * The road it came by: `proxy`, `webrtc`, `bluetooth` or `cdn` (another device of the account).
+         * The chat says it in its «receiving…» (owner, 2026-12-16).
+         */
+        val via: String = "proxy",
     )
 
     /**
@@ -637,9 +645,9 @@ class ProxyConnection(
                         val inc = if (w != null) {
                             val payload = try { json.parseToJsonElement(w) as? JsonObject } catch (_: Exception) { null }
                                 ?: run { emit(Event.Cdn("cdn-bad-item", "")); return@launch }
-                            Incoming(null, sender, payload, queued = true)
+                            Incoming(null, sender, payload, queued = true, via = "cdn")
                         } else {
-                            try { incomingPackage(null, sender, bytes!!, queued = true) } catch (e: BinPack.BadPack) { emit(Event.Undecodable(e.code, e.message ?: "")); null }
+                            try { incomingPackage(null, sender, bytes!!, queued = true, via = "cdn") } catch (e: BinPack.BadPack) { emit(Event.Undecodable(e.code, e.message ?: "")); null }
                                 ?: return@launch
                         }
                         listeners.forEach { runCatching { it(inc) } }
@@ -719,12 +727,12 @@ class ProxyConnection(
             deliver = { from, text ->
                 traffic.peer(true, d.route(from) ?: "webrtc", from, pubkeyOfToken(from), utf8Length(text))
                 val payload = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return@bind
-                val inc = Incoming(from, pubkeyOfToken(from), payload)
+                val inc = Incoming(from, pubkeyOfToken(from), payload, via = directVia(d.route(from)))
                 listeners.forEach { runCatching { it(inc) } }
             },
             deliverBinary = { from, bytes ->
                 traffic.peer(true, d.route(from) ?: "webrtc", from, pubkeyOfToken(from), bytes.size)
-                val inc = try { incomingPackage(from, pubkeyOfToken(from), bytes) }
+                val inc = try { incomingPackage(from, pubkeyOfToken(from), bytes, via = directVia(d.route(from))) }
                     catch (e: BinPack.BadPack) { emit(Event.Undecodable(e.code, e.message ?: "")); null } ?: return@bind
                 listeners.forEach { runCatching { it(inc) } }
             },

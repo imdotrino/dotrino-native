@@ -62,7 +62,13 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
         public var packed: BinPack.Packed? = nil
         /// The queue's acknowledgement, when it came from the queue with a `qid` (`QueueAck`).
         public var ack: QueueAck? = nil
+        /// The road it came by: `proxy`, `webrtc`, `bluetooth` or `cdn` (another device of the account).
+        /// The chat says it in its «receiving…» (owner, 2026-12-16).
+        public var via: String = "proxy"
     }
+
+    /// The road of a direct channel, as an `Incoming.via`: `bluetooth`, or `webrtc` (direct or through the profile's TURN).
+    public static func directVia(_ route: String?) -> String { route == "bluetooth" ? "bluetooth" : "webrtc" }
 
     /// THE QUEUE'S ACKNOWLEDGEMENT (websocket-proxy ≥ 1.16.0; dueño, 2026-12-15: the phone woken by
     /// the ring died with the queue in memory and the message was gone). What comes from the queue with
@@ -122,11 +128,11 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
     /// A message that arrived as a PACKAGE (a binary frame, or binary over the direct road). A
     /// binary sealed envelope keeps its references for `IdentitySealing.openBinary`; anything else
     /// reaches the app with its bytes as base64. Nil if it is not a package of an object.
-    public static func incomingPackage(from: String?, fromPubkey: String?, body: Data, queued: Bool = false, queuedAt: Int64? = nil) throws -> Incoming? {
+    public static func incomingPackage(from: String?, fromPubkey: String?, body: Data, queued: Bool = false, queuedAt: Int64? = nil, via: String = "proxy") throws -> Incoming? {
         let p = try BinPack.unpack(body)
         let payload = BinPack.isBinSealed(p) ? p.json : p.resolved()
         guard payload.object != nil else { return nil }
-        return Incoming(from: from, fromPubkey: fromPubkey, payload: payload, queued: queued, queuedAt: queuedAt, packed: p)
+        return Incoming(from: from, fromPubkey: fromPubkey, payload: payload, queued: queued, queuedAt: queuedAt, packed: p, via: via)
     }
 
     private let url: URL
@@ -713,10 +719,10 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
                     let inc: Incoming
                     if let w {
                         guard let payload = (try? JSON.parse(w))?.objectValue else { self.emit(.cdn(code: "cdn-bad-item", reason: "")); return }
-                        inc = Incoming(from: nil, fromPubkey: sender, payload: payload, queued: true, queuedAt: nil)
+                        inc = Incoming(from: nil, fromPubkey: sender, payload: payload, queued: true, queuedAt: nil, via: "cdn")
                     } else {
                         do {
-                            guard let i = try Self.incomingPackage(from: nil, fromPubkey: sender, body: bytes ?? Data(), queued: true) else { return }
+                            guard let i = try Self.incomingPackage(from: nil, fromPubkey: sender, body: bytes ?? Data(), queued: true, via: "cdn") else { return }
                             inc = i
                         } catch let e as BinPack.BadPack { self.emit(.undecodable(code: e.code, reason: e.description)); return }
                     }
@@ -804,7 +810,8 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
                 guard let self else { return }
                 self.traffic.peer(incoming: true, path: d?.route(from) ?? "webrtc", token: from, pubkey: self.pubkeyOfToken(from), bytes: utf8Length(text))
                 guard let payload = try? JSON.parse(text), payload.object != nil else { return }
-                let inc = Incoming(from: from, fromPubkey: self.pubkeyOfToken(from), payload: payload)
+                var inc = Incoming(from: from, fromPubkey: self.pubkeyOfToken(from), payload: payload)
+                inc.via = Self.directVia(d?.route(from))
                 self.lock.lock(); let ls = Array(self.listeners.values); self.lock.unlock()
                 ls.forEach { $0(inc) }
             },
@@ -812,7 +819,7 @@ public final class ProxyConnection: NSObject, URLSessionWebSocketDelegate, @unch
                 guard let self else { return }
                 self.traffic.peer(incoming: true, path: d?.route(from) ?? "webrtc", token: from, pubkey: self.pubkeyOfToken(from), bytes: data.count)
                 let inc: Incoming?
-                do { inc = try Self.incomingPackage(from: from, fromPubkey: self.pubkeyOfToken(from), body: data) }
+                do { inc = try Self.incomingPackage(from: from, fromPubkey: self.pubkeyOfToken(from), body: data, via: Self.directVia(d?.route(from))) }
                 catch let e as BinPack.BadPack { self.emit(.undecodable(code: e.code, reason: e.description)); return }
                 catch { return }
                 guard let inc else { return }

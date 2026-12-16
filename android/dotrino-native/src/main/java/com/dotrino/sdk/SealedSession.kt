@@ -84,6 +84,17 @@ class SealedSession(
         val of: Int,
         val done: Boolean = false,
         val failed: Boolean = false,
+        /**
+         * The road it comes by (owner, 2026-12-16: «a bubble that explains what is going on with the
+         * file, why it does not arrive or how it is arriving»): `proxy`, `webrtc`, `bluetooth`, `cdn`,
+         * `tunnel` (the sender's tunnel) or `mailbox` (the profile's S3 mailbox).
+         */
+        val via: String = "proxy",
+        /** Why it failed: `mailbox-stalled`, `mailbox-fetch-failed` (with [status]), `mailbox-bad-content`, `parts-incomplete`, `bad-part`… */
+        val code: String? = null,
+        val status: Int? = null,
+        /** The sender was told and resends it by the next step: the chat keeps waiting. */
+        val retrying: Boolean = false,
     )
 
     /** `connecting` | `online` | `offline` | `closed`; [url] is the proxy in use. */
@@ -258,12 +269,12 @@ class SealedSession(
                 val payload = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return@bind
                 // The account's CDN: its messages are the transport's, and the rest counts as received.
                 if (c.cdnFromDirect(from, text, null, payload)) return@bind
-                scope.launch { deliver(c, ProxyConnection.Incoming(from, null, payload)) }
+                scope.launch { deliver(c, ProxyConnection.Incoming(from, null, payload, via = ProxyConnection.directVia(d.route(from)))) }
             },
             deliverBinary = { from, bytes ->
                 traffic.peer(true, d.route(from) ?: "webrtc", from, conn?.pubkeyOfToken(from), bytes.size)
                 val c = conn ?: return@bind
-                val inc = try { ProxyConnection.incomingPackage(from, null, bytes) }
+                val inc = try { ProxyConnection.incomingPackage(from, null, bytes, via = ProxyConnection.directVia(d.route(from))) }
                     catch (e: BinPack.BadPack) { onWarn("dropped a binary message that does not unpack (${e.code})", e); null } ?: return@bind
                 if (c.cdnFromDirect(from, null, bytes, inc.payload)) return@bind
                 scope.launch { deliver(c, inc) }
@@ -299,14 +310,14 @@ class SealedSession(
     private val arrivingListeners = CopyOnWriteArrayList<(Arriving) -> Unit>()
     /** Each part of a big message as it comes ([Arriving]): for «receiving…» in a chat. */
     fun onIncoming(l: (Arriving) -> Unit): () -> Unit { arrivingListeners.add(l); return { arrivingListeners.remove(l) } }
-    /** Who sent the parts still open (to say so if they expire). */
-    private val arrivingFrom = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>>()
+    /** Who sent the parts still open, and by which road the last one came (to say so if they expire). */
+    private val arrivingFrom = java.util.concurrent.ConcurrentHashMap<String, Triple<String?, String?, String>>()
     private fun arriving(a: Arriving) = arrivingListeners.forEach { runCatching { it(a) } }
 
     init {
         // One that stopped halfway is SAID: the whole message is lost with it.
         parts.onExpire = { sender, id, n, missing ->
-            arrivingFrom.remove("$sender|$id")?.let { (token, pub) -> arriving(Arriving(token, pub, sender, id, n - missing, n, failed = true)) }
+            arrivingFrom.remove("$sender|$id")?.let { (token, pub, via) -> arriving(Arriving(token, pub, sender, id, n - missing, n, failed = true, via = via, code = "parts-incomplete")) }
             onWarn("a message in parts stopped halfway ($missing of $n missing)", null)
         }
     }
@@ -322,17 +333,17 @@ class SealedSession(
         fun releaseParts() { partAcks.remove(key)?.let { l -> synchronized(l) { l.toList() }.forEach { it.release() } } }
         val whole = try { add() } catch (e: MessageParts.PartError) {
             releaseParts()
-            if (arrivingFrom.remove(key) != null) arriving(Arriving(inc.from, claimed, sender, id, 0, n, failed = true))
+            if (arrivingFrom.remove(key) != null) arriving(Arriving(inc.from, claimed, sender, id, 0, n, failed = true, via = inc.via, code = e.code))
             throw e
         }
         if (whole != null) {
             releaseParts()
             arrivingFrom.remove(key)
-            arriving(Arriving(inc.from, claimed, sender, id, n, n, done = true))
+            arriving(Arriving(inc.from, claimed, sender, id, n, n, done = true, via = inc.via))
             return whole
         }
-        arrivingFrom[key] = inc.from to claimed
-        parts.progress(sender, id)?.let { (got, of) -> arriving(Arriving(inc.from, claimed, sender, id, got, of)) }
+        arrivingFrom[key] = Triple(inc.from, claimed, inc.via)
+        parts.progress(sender, id)?.let { (got, of) -> arriving(Arriving(inc.from, claimed, sender, id, got, of, via = inc.via)) }
         return null
     }
     fun onStatus(l: (Status) -> Unit): () -> Unit { statusListeners.add(l); return { statusListeners.remove(l) } }
@@ -510,22 +521,27 @@ class SealedSession(
         fun blocks(n: Long) = ((n + Mailbox.PROGRESS_BLOCK - 1) / Mailbox.PROGRESS_BLOCK).toInt()
         val of = blocks((notice["size"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(1)
         var last = -1
+        val via = if ((notice["via"] as? JsonPrimitive)?.content == "tunnel") "tunnel" else "mailbox"
         fun progress(got: Long) {
             val b = blocks(got).coerceAtMost(of)
             if (b == last || b == of) return
             last = b
-            arriving(Arriving(inc.from, claimed, sender, id, b, of))
+            arriving(Arriving(inc.from, claimed, sender, id, b, of, via = via))
         }
         progress(0)
         val (kind, plain) = try { Mailbox.fetch(notice, http, ::progress) } catch (e: Exception) {
-            arriving(Arriving(inc.from, claimed, sender, id, last.coerceAtLeast(0), of, failed = true))
-            onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e)
+            // A download that stopped sending (OkHttp's read timeout) is a stall, as in the JS pillar.
+            val code = ProfileTransport.codeOf(e) ?: (if (e is java.net.SocketTimeoutException || e.cause is java.net.SocketTimeoutException) "mailbox-stalled" else "mailbox-failed")
+            onWarn("could not fetch a message from the sender's mailbox ($code)", e)
             // THE SENDER IS TOLD (owner, 2026-12-15) and resends it by the next step. Once told, this
             // notice is over even if the failure was passing; if it could not be told, as before.
-            if (nackMailbox(c, inc, notice, sender, e)) return true
+            // [Arriving.retrying] tells the chat which: «resending it another way» or «did not arrive».
+            val told = nackMailbox(c, inc, notice, sender, e)
+            arriving(Arriving(inc.from, claimed, sender, id, last.coerceAtLeast(0), of, failed = true, via = via, code = code, status = (e as? Mailbox.MailboxError)?.status, retrying = told))
+            if (told) return true
             return !Mailbox.transient(e)
         }
-        arriving(Arriving(inc.from, claimed, sender, id, of, of, done = true))
+        arriving(Arriving(inc.from, claimed, sender, id, of, of, done = true, via = via))
         val payload = try {
             if (kind == "bin") BinPack.unpack(plain).resolved() as? JsonObject
             else kotlinx.serialization.json.Json.parseToJsonElement(String(plain, Charsets.UTF_8)) as? JsonObject

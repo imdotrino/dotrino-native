@@ -44,9 +44,20 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         public let of: Int
         public let done: Bool
         public let failed: Bool
-        public init(fromToken: String?, fromPubkey: String?, senderEncPub: String, id: String, got: Int, of: Int, done: Bool = false, failed: Bool = false) {
+        /// The road it comes by (owner, 2026-12-16: «a bubble that explains what is going on with the
+        /// file, why it does not arrive or how it is arriving»): `proxy`, `webrtc`, `bluetooth`, `cdn`,
+        /// `tunnel` (the sender's tunnel) or `mailbox` (the profile's S3 mailbox).
+        public let via: String
+        /// Why it failed: `mailbox-stalled`, `mailbox-fetch-failed` (with `status`), `mailbox-bad-content`, `parts-incomplete`, `bad-part`…
+        public let code: String?
+        public let status: Int?
+        /// The sender was told and resends it by the next step: the chat keeps waiting.
+        public let retrying: Bool
+        public init(fromToken: String?, fromPubkey: String?, senderEncPub: String, id: String, got: Int, of: Int, done: Bool = false, failed: Bool = false,
+                    via: String = "proxy", code: String? = nil, status: Int? = nil, retrying: Bool = false) {
             self.fromToken = fromToken; self.fromPubkey = fromPubkey; self.senderEncPub = senderEncPub
             self.id = id; self.got = got; self.of = of; self.done = done; self.failed = failed
+            self.via = via; self.code = code; self.status = status; self.retrying = retrying
         }
     }
 
@@ -116,7 +127,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     private var messageListeners: [UUID: (Message) -> Void] = [:]
     private var arrivingListeners: [UUID: (Arriving) -> Void] = [:]
     /// Who sent the parts still open (to say so if they expire).
-    private var arrivingFrom: [String: (String?, String?)] = [:]
+    private var arrivingFrom: [String: (String?, String?, String)] = [:]
     private var statusListeners: [UUID: (Status) -> Void] = [:]
     private var eventListeners: [UUID: (ProxyConnection.Event) -> Void] = [:]
     private var onlineListeners: [UUID: () -> Void] = [:]
@@ -244,7 +255,9 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                 guard let c = self.lock.withLock({ self.conn }), let payload = try? JSON.parse(text), payload.object != nil else { return }
                 // The account's CDN: its messages are the transport's, and the rest counts as received.
                 if c.cdnFromDirect(from: from, text: text, bytes: nil, payload: payload) { return }
-                Task { await self.deliver(c, ProxyConnection.Incoming(from: from, fromPubkey: nil, payload: payload)) }
+                var inc = ProxyConnection.Incoming(from: from, fromPubkey: nil, payload: payload)
+                inc.via = ProxyConnection.directVia(d?.route(from))
+                Task { await self.deliver(c, inc) }
             },
             deliverBinary: { [weak self, weak d] from, data in
                 guard let self else { return }
@@ -252,7 +265,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                                   pubkey: self.lock.withLock({ self.conn })?.pubkeyOfToken(from), bytes: data.count)
                 guard let c = self.lock.withLock({ self.conn }) else { return }
                 let inc: ProxyConnection.Incoming?
-                do { inc = try ProxyConnection.incomingPackage(from: from, fromPubkey: nil, body: data) }
+                do { inc = try ProxyConnection.incomingPackage(from: from, fromPubkey: nil, body: data, via: ProxyConnection.directVia(d?.route(from))) }
                 catch { self.onWarn("dropped a binary message that does not unpack", error); return }
                 guard let inc else { return }
                 if c.cdnFromDirect(from: from, text: nil, bytes: data, payload: inc.payload) { return }
@@ -269,8 +282,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         // One that stopped halfway is SAID: the whole message is lost with it.
         parts.onExpire = { [weak self] sender, id, n, missing in
             guard let self else { return }
-            if let (token, pub) = self.lock.withLock({ self.arrivingFrom.removeValue(forKey: "\(sender)|\(id)") }) {
-                self.arriving(Arriving(fromToken: token, fromPubkey: pub, senderEncPub: sender, id: id, got: n - missing, of: n, failed: true))
+            if let (token, pub, via) = self.lock.withLock({ self.arrivingFrom.removeValue(forKey: "\(sender)|\(id)") }) {
+                self.arriving(Arriving(fromToken: token, fromPubkey: pub, senderEncPub: sender, id: id, got: n - missing, of: n, failed: true, via: via, code: "parts-incomplete"))
             }
             self.onWarn("a message in parts stopped halfway (\(missing) of \(n) missing)", nil)
         }
@@ -299,19 +312,20 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         do { whole = try add() } catch {
             releaseParts()
             if lock.withLock({ arrivingFrom.removeValue(forKey: key) }) != nil {
-                arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: 0, of: n, failed: true))
+                arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: 0, of: n, failed: true,
+                                  via: inc.via, code: (error as? MessageParts.PartError)?.code ?? "bad-part"))
             }
             throw error
         }
         if let whole {
             releaseParts()
             lock.withLock { _ = arrivingFrom.removeValue(forKey: key) }
-            arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: n, of: n, done: true))
+            arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: n, of: n, done: true, via: inc.via))
             return whole
         }
-        lock.withLock { arrivingFrom[key] = (inc.from, claimed) }
+        lock.withLock { arrivingFrom[key] = (inc.from, claimed, inc.via) }
         if let p = parts.progress(sender: sender, id: id) {
-            arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: p.got, of: p.of))
+            arriving(Arriving(fromToken: inc.from, fromPubkey: claimed, senderEncPub: sender, id: id, got: p.got, of: p.of, via: inc.via))
         }
         return nil
     }
@@ -501,22 +515,28 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         let of = max(1, Int(((notice["size"]?.int ?? 0) + block - 1) / block))
         let counter = BlockCounter()
         let from = inc.from
+        let via = notice["via"]?.string == "tunnel" ? "tunnel" : "mailbox"
         let progress: @Sendable (Int64) -> Void = { [weak self] got in
             let b = min(Int((got + block - 1) / block), of)
             guard b < of, counter.advance(to: b) else { return }
-            self?.arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: b, of: of))
+            self?.arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: b, of: of, via: via))
         }
         progress(0)
         let kind: String, plain: Data
         do { (kind, plain) = try await Mailbox.fetch(notice, http: http, download: download, onProgress: progress) } catch {
-            arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: max(counter.last, 0), of: of, failed: true))
-            onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error)
+            // A download that stopped sending (URLSession's timeout) is a stall, as in the JS pillar.
+            let code = ProfileTransport.codeOf(error) ?? ((error as? URLError)?.code == .timedOut ? "mailbox-stalled" : "mailbox-failed")
+            onWarn("could not fetch a message from the sender's mailbox (\(code))", error)
             // THE SENDER IS TOLD (owner, 2026-12-15) and resends it by the next step. Once told, this
             // notice is over even if the failure was passing; if it could not be told, as before.
-            if nackMailbox(c, inc, notice, sender: sender, error) { return true }
+            // `Arriving.retrying` tells the chat which: «resending it another way» or «did not arrive».
+            let told = nackMailbox(c, inc, notice, sender: sender, error)
+            arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: max(counter.last, 0), of: of, failed: true,
+                              via: via, code: code, status: (error as? Mailbox.MailboxError)?.status, retrying: told))
+            if told { return true }
             return !Mailbox.transient(error)
         }
-        arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: of, of: of, done: true))
+        arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: of, of: of, done: true, via: via))
         let payload: JSON? = kind == "bin" ? (try? BinPack.unpack(plain))?.resolved() : (try? JSON.parse(plain))
         guard let payload, payload.object != nil, !Mailbox.isNotice(payload) else {
             onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", nil); return true
