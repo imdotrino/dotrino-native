@@ -58,6 +58,16 @@ object Mailbox {
 
     fun isNotice(o: JsonElement?): Boolean = (o as? JsonObject)?.get("t")?.let { (it as? JsonPrimitive)?.content } == TAG
 
+    /**
+     * «COULD NOT DOWNLOAD IT» (`MAILBOX_NACK_TAG` of mailbox.js, owner 2026-12-15): whoever cannot
+     * download a notice tells the sender, sealed, with the message id and the instance (`rid`) the
+     * notice carried; the sender resends it by the next step. `{ t, id, rid, via, code, status? }`.
+     */
+    const val NACK_TAG = "__dotrino_mailbox_nack"
+    fun isNack(o: JsonElement?): Boolean = (o as? JsonObject)?.let {
+        (it["t"] as? JsonPrimitive)?.content == NACK_TAG && (it["id"] as? JsonPrimitive)?.isString == true
+    } ?: false
+
     private val b64 = java.util.Base64.getEncoder()
     private val unb64 = java.util.Base64.getDecoder()
 

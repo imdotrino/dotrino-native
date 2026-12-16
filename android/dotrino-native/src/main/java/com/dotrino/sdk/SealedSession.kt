@@ -14,7 +14,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -50,6 +52,8 @@ class SealedSession(
         private const val MAX_BACKOFF_MS = 30_000L
         /** A sealed part over the direct channel: `DIRECT_PART_BYTES` of `parts.js`, so that sealed it stays under 64 KiB. */
         const val DIRECT_PART_BYTES = 48 * 1024
+        /** What went through the mailbox is kept this long, to resend it if the receiver cannot download it. */
+        private const val BIG_KEEP_MS = 60 * 60 * 1000L
     }
 
     class SessionError(message: String, val code: String) : Exception(message)
@@ -122,6 +126,26 @@ class SealedSession(
     private val partAcks = java.util.concurrent.ConcurrentHashMap<String, MutableList<ProxyConnection.QueueAck>>()
     /** What is being downloaded from the mailbox now, by `<who sealed>|<message id>`. */
     private val fetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * A STEP THAT FAILED IS SAID, NEVER SWALLOWED (owner, 2026-12-15: «solamente si al fallar subiera
+     * de escalón y no fallara silenciosamente»). `transport_step_failed`: a step (the mailbox) did
+     * not work and the message went on by the next one (`remote`: the receiver could not download
+     * it). `send_failed`: no step was left. Same names as the `error` events of proxy-client.
+     */
+    data class SendProblem(val type: String, val id: String?, val to: String?, val step: String?, val code: String, val remote: Boolean = false)
+    private val problemListeners = CopyOnWriteArrayList<(SendProblem) -> Unit>()
+    fun onSendProblem(l: (SendProblem) -> Unit): () -> Unit { problemListeners.add(l); return { problemListeners.remove(l) } }
+    private fun problem(p: SendProblem) {
+        onWarn("${p.type}: ${p.step ?: "-"} to ${p.to?.take(12) ?: "-"} (${p.code})", null)
+        problemListeners.forEach { runCatching { it(p) } }
+    }
+
+    /** This instance: goes in the notice and comes back with the «could not download it». */
+    private val instanceId = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    /** What went through the mailbox, kept an hour to resend it if the receiver cannot download it. */
+    private class BigSent(val pubkey: String, val token: String?, val payload: JsonObject, val keys: List<String>, val size: Int, val at: Long)
+    private val bigSent = java.util.concurrent.ConcurrentHashMap<String, BigSent>()
 
     /** Ask my devices again (e.g. when the app comes back to the foreground). */
     suspend fun cdnAsk() { conn?.cdnAsk() }
@@ -433,6 +457,7 @@ class SealedSession(
             senderEncPub = opened.senderEncPub
         }
         if (payload !is JsonObject) { onWarn("dropped a sealed payload that is not an object", null); return }
+        if (Mailbox.isNack(payload)) { scope.launch { onMailboxNack(c, inc, payload) }; return }
         if (Mailbox.isNotice(payload)) {
             // The notice from the queue is acknowledged when the file came down whole; a passing
             // failure (no network) keeps it in the proxy for the next connection.
@@ -495,6 +520,9 @@ class SealedSession(
         val (kind, plain) = try { Mailbox.fetch(notice, http, ::progress) } catch (e: Exception) {
             arriving(Arriving(inc.from, claimed, sender, id, last.coerceAtLeast(0), of, failed = true))
             onWarn("could not fetch a message from the sender's mailbox (${ProfileTransport.codeOf(e) ?: "mailbox-failed"})", e)
+            // THE SENDER IS TOLD (owner, 2026-12-15) and resends it by the next step. Once told, this
+            // notice is over even if the failure was passing; if it could not be told, as before.
+            if (nackMailbox(c, inc, notice, sender, e)) return true
             return !Mailbox.transient(e)
         }
         arriving(Arriving(inc.from, claimed, sender, id, of, of, done = true))
@@ -505,6 +533,63 @@ class SealedSession(
         if (payload == null || Mailbox.isNotice(payload)) { onWarn("dropped a mailbox message that does not unpack (mailbox-bad-content)", null); return true }
         emit(c, inc, payload, sender, viaMailbox = true)
         return true
+    }
+
+    /** Tells the sender of [notice] that it did not come down. True if it went out. */
+    private suspend fun nackMailbox(c: ProxyConnection, inc: ProxyConnection.Incoming, notice: JsonObject, sender: String, e: Throwable): Boolean {
+        val mid = Mailbox.messageId(notice) ?: return false
+        val rid = (notice["rid"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return false
+        val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) } ?: return false
+        return try {
+            val nack = buildJsonObject {
+                put("t", Mailbox.NACK_TAG); put("id", mid); put("rid", rid)
+                (notice["via"] as? JsonPrimitive)?.takeIf { it.isString }?.let { put("via", it.content) }
+                put("code", ProfileTransport.codeOf(e) ?: "mailbox-failed")
+                (e as? Mailbox.MailboxError)?.status?.let { put("status", it) }
+            }
+            val sealed = sealing.sealBinary(nack, listOf(sender))
+            val from = inc.from
+            if (from != null) c.sendToOrElse(from, sealed) { c.sendByPubkey(claimed, sealed) } else c.sendByPubkey(claimed, sealed)
+            true
+        } catch (x: Exception) { false }
+    }
+
+    /**
+     * The receiver could not download what went through my mailbox: it goes again by the next step,
+     * the proxy in parts, if it fits. If it is no longer kept, or does not fit, `send_failed`.
+     */
+    private suspend fun onMailboxNack(c: ProxyConnection, inc: ProxyConnection.Incoming, nack: JsonObject) {
+        if ((nack["rid"] as? JsonPrimitive)?.content != instanceId) return   // another instance with the same key
+        val id = (nack["id"] as JsonPrimitive).content
+        val code = (nack["code"] as? JsonPrimitive)?.content ?: "mailbox-failed"
+        val step = (nack["via"] as? JsonPrimitive)?.content ?: "mailbox"
+        val from = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
+        val big = bigSent[id]
+        if (big == null || (from != null && from != big.pubkey)) {
+            problem(SendProblem("send_failed", id, from, step, "mailbox-nack-gone"))
+            return
+        }
+        bigSent.remove(id)
+        problem(SendProblem("transport_step_failed", id, big.pubkey, step, code, remote = true))
+        try { sendProxyParts(c, inc.from ?: big.token, big.pubkey, big.payload, big.keys, big.size) }
+        catch (e: Exception) { problem(SendProblem("send_failed", id, big.pubkey, "proxy", ProfileTransport.codeOf(e) ?: "send-failed")) }
+    }
+
+    /**
+     * The last step: the proxy in parts. Live by [token] up to 25 MB (what is left goes to the queue
+     * if a dead token and the whole fits there), or waiting in the queue by [pubkey] up to 8 MB.
+     */
+    private suspend fun sendProxyParts(c: ProxyConnection, token: String?, pubkey: String, payload: JsonObject, keys: List<String>, size: Int) {
+        if (size > (if (token != null) Mailbox.RELAY_MAX_BYTES else Mailbox.QUEUE_MAX_BYTES)) throw Mailbox.needsDirectOrConfig(size, true)
+        val toQueue = size <= Mailbox.QUEUE_MAX_BYTES
+        for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
+            when {
+                token != null && toQueue -> c.sendToOrElse(token, part) { c.sendByPubkey(pubkey, part, toApp = app) }
+                token != null -> c.sendTo(listOf(token), part)
+                else -> c.sendByPubkey(pubkey, part, toApp = app)
+            }
+            delay(20)
+        }
     }
 
     /** Waits up to [ms] for a direct channel with [token] (opening one underneath). */
@@ -524,10 +609,34 @@ class SealedSession(
      * The message goes up ONCE to my mailbox, encrypted with a fresh key; [pubkey] gets the notice
      * (URL, key and hash) sealed to [keys] — every device of the person opens the same upload.
      */
-    private suspend fun sendViaMailbox(pubkey: String, payload: JsonObject, size: Int, keys: List<String>) {
-        val t = transport ?: throw Mailbox.needsDirectOrConfig(size, true)
-        val notice = Mailbox.post(t, payload.toString().toByteArray(Charsets.UTF_8), "json", http)
-        live().sendByPubkey(pubkey, sealing.sealBinary(notice, keys), toApp = app)
+    /**
+     * The mailbox step, and if it fails the next one (the proxy in parts), saying so (`SendProblem`).
+     * Without a mailbox configured (`no-mailbox`) it just goes on. The notice carries the message id
+     * and this instance, for the «could not download it».
+     */
+    private suspend fun sendViaMailbox(pubkey: String, token: String?, payload: JsonObject, size: Int, keys: List<String>) {
+        val c = live()
+        val t = transport
+        val id = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        var cause: Throwable? = null
+        if (t != null) {
+            val notice = try { Mailbox.post(t, payload.toString().toByteArray(Charsets.UTF_8), "json", http) } catch (e: Exception) { cause = e; null }
+            if (notice != null) {
+                val withId = buildJsonObject { notice.forEach { (k, v) -> put(k, v) }; put("id", id); put("via", "mailbox"); put("rid", instanceId) }
+                c.sendByPubkey(pubkey, sealing.sealBinary(withId, keys), toApp = app)
+                val now = System.currentTimeMillis()
+                bigSent.entries.removeIf { now - it.value.at > BIG_KEEP_MS }
+                bigSent[id] = BigSent(pubkey, token, payload, keys, size, now)
+                return
+            }
+            val code = ProfileTransport.codeOf(cause!!) ?: "mailbox-failed"
+            if (code != "no-mailbox" && code != "no-transport-permission") problem(SendProblem("transport_step_failed", id, pubkey, "mailbox", code))
+        }
+        try { sendProxyParts(c, token, pubkey, payload, keys, size) } catch (e: Mailbox.MailboxError) {
+            if (cause != null) e.initCause(cause)
+            throw e
+        }
+        if (token != null) direct?.upgrade(token)
     }
 
     /** The encryption key of an identity, VERIFIED against its signature. Throws with `code`. */
@@ -564,7 +673,7 @@ class SealedSession(
         if (sealed.size > Mailbox.PROXY_PART_BYTES) {
             if (d != null && waitDirect(token) && sendDirectParts(d, token, payload, keys, pk)) return@withContext
             if (transport != null && pk != null) {
-                sendViaMailbox(pk, payload, sealed.size, keys)
+                sendViaMailbox(pk, token, payload, sealed.size, keys)
                 return@withContext
             }
             if (sealed.size > Mailbox.RELAY_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
@@ -625,7 +734,7 @@ class SealedSession(
         val keys = recipientEncPubs.ifEmpty { listOf(c.encPubOf(pubkey)) }
         val sealed = sealing.sealBinary(payload, keys)
         if (sealed.size > Mailbox.PROXY_PART_BYTES) {
-            if (transport != null) { sendViaMailbox(pubkey, payload, sealed.size, keys); return@withContext }
+            if (transport != null) { sendViaMailbox(pubkey, null, payload, sealed.size, keys); return@withContext }
             if (sealed.size > Mailbox.QUEUE_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
             for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
                 c.sendByPubkey(pubkey, part, quiet, toApp = app)

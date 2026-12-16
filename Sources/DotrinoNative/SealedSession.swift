@@ -86,6 +86,26 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     }
     /// What is being downloaded from the mailbox now, by `<who sealed>|<message id>`.
     private var fetching = Set<String>()
+
+    /// A STEP THAT FAILED IS SAID, NEVER SWALLOWED (owner, 2026-12-15: «solamente si al fallar subiera
+    /// de escalón y no fallara silenciosamente»). `transport_step_failed`: a step (the mailbox) did not
+    /// work and the message went on by the next one (`remote`: the receiver could not download it).
+    /// `send_failed`: no step was left. Same names as the `error` events of proxy-client.
+    public struct SendProblem: Sendable {
+        public let type: String, id: String?, to: String?, step: String?, code: String, remote: Bool
+    }
+    private var problemListeners: [UUID: (SendProblem) -> Void] = [:]
+    public func onSendProblem(_ l: @escaping (SendProblem) -> Void) -> () -> Void { add(l, \.problemListeners) }
+    private func problem(_ p: SendProblem) {
+        onWarn("\(p.type): \(p.step ?? "-") to \(p.to.map { String($0.prefix(12)) } ?? "-") (\(p.code))", nil)
+        lock.withLock { Array(problemListeners.values) }.forEach { $0(p) }
+    }
+    /// This instance: goes in the notice and comes back with the «could not download it».
+    private let instanceId = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+    /// What went through the mailbox, kept an hour to resend it if the receiver cannot download it.
+    private struct BigSent { let pubkey: String; let token: String?; let payload: JSON; let keys: [String]; let size: Int; let at: Date }
+    private var bigSent: [String: BigSent] = [:]
+    private static let bigKeep: TimeInterval = 3600
     /// The queue's acknowledgements of the parts, until the message is whole.
     private var partAcks: [String: [ProxyConnection.QueueAck]] = [:]
     /// Ask my devices again (e.g. when the app comes back to the foreground).
@@ -432,6 +452,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
             senderEncPub = opened.senderEncPub
         }
         guard payload.object != nil else { onWarn("dropped a sealed payload that is not an object", nil); return }
+        if Mailbox.isNack(payload) { await onMailboxNack(c, inc, payload); return }
         if Mailbox.isNotice(payload) {
             // The notice from the queue is acknowledged when the file came down whole; a passing
             // failure (no network) keeps it in the proxy for the next connection.
@@ -490,6 +511,9 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         do { (kind, plain) = try await Mailbox.fetch(notice, http: http, download: download, onProgress: progress) } catch {
             arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: max(counter.last, 0), of: of, failed: true))
             onWarn("could not fetch a message from the sender's mailbox (\(ProfileTransport.codeOf(error) ?? "mailbox-failed"))", error)
+            // THE SENDER IS TOLD (owner, 2026-12-15) and resends it by the next step. Once told, this
+            // notice is over even if the failure was passing; if it could not be told, as before.
+            if nackMailbox(c, inc, notice, sender: sender, error) { return true }
             return !Mailbox.transient(error)
         }
         arriving(Arriving(fromToken: from, fromPubkey: claimed, senderEncPub: sender, id: id, got: of, of: of, done: true))
@@ -499,6 +523,56 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         emit(c, inc, payload, senderEncPub: sender, viaMailbox: true)
         return true
+    }
+
+    /// Tells the sender of `notice` that it did not come down. True if it went out.
+    private func nackMailbox(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ notice: JSON, sender: String, _ e: Error) -> Bool {
+        guard let mid = Mailbox.messageId(notice), let rid = notice["rid"]?.string,
+              let claimed = inc.fromPubkey ?? inc.from.flatMap({ c.pubkeyOfToken($0) }) else { return false }
+        var nack: [String: JSON] = ["t": .string(Mailbox.nackTag), "id": .string(mid), "rid": .string(rid),
+                                    "code": .string(ProfileTransport.codeOf(e) ?? "mailbox-failed")]
+        if let via = notice["via"]?.string { nack["via"] = .string(via) }
+        if let st = (e as? Mailbox.MailboxError)?.status { nack["status"] = .int(Int64(st)) }
+        do {
+            let sealed = try sealing.sealBinary(.object(nack), to: [sender])
+            if let from = inc.from { try c.sendToOrElse(from, body: sealed) { try? c.sendByPubkey(claimed, body: sealed) } }
+            else { try c.sendByPubkey(claimed, body: sealed) }
+            return true
+        } catch { return false }
+    }
+
+    /// The receiver could not download what went through my mailbox: it goes again by the next step,
+    /// the proxy in parts, if it fits. If it is no longer kept, or does not fit, `send_failed`.
+    private func onMailboxNack(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ nack: JSON) async {
+        guard nack["rid"]?.string == instanceId, let id = nack["id"]?.string else { return }   // another instance with the same key
+        let code = nack["code"]?.string ?? "mailbox-failed"
+        let step = nack["via"]?.string ?? "mailbox"
+        let from = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
+        let big: BigSent? = lock.withLock {
+            guard let b = bigSent[id], from == nil || from == b.pubkey else { return nil }
+            bigSent[id] = nil
+            return b
+        }
+        guard let big else {
+            problem(SendProblem(type: "send_failed", id: id, to: from, step: step, code: "mailbox-nack-gone", remote: true))
+            return
+        }
+        problem(SendProblem(type: "transport_step_failed", id: id, to: big.pubkey, step: step, code: code, remote: true))
+        do { try await sendProxyParts(c, token: inc.from ?? big.token, pubkey: big.pubkey, big.payload, keys: big.keys, size: big.size) }
+        catch { problem(SendProblem(type: "send_failed", id: id, to: big.pubkey, step: "proxy", code: ProfileTransport.codeOf(error) ?? "send-failed", remote: false)) }
+    }
+
+    /// The last step: the proxy in parts. Live by `token` up to 25 MB (what is left goes to the queue
+    /// if a dead token and the whole fits there), or waiting in the queue by `pubkey` up to 8 MB.
+    private func sendProxyParts(_ c: ProxyConnection, token: String?, pubkey: String, _ payload: JSON, keys: [String], size: Int) async throws {
+        guard size <= (token != nil ? Mailbox.relayMaxBytes : Mailbox.queueMaxBytes) else { throw Mailbox.needsDirectOrConfig(size, bin: true) }
+        let toQueue = size <= Mailbox.queueMaxBytes
+        for part in try sealedParts(payload, keys: keys, max: Mailbox.proxyPartBytes) {
+            if let token, toQueue { try c.sendToOrElse(token, body: part) { try? c.sendByPubkey(pubkey, body: part, toApp: self.app) } }
+            else if let token { try c.sendTo([token], body: part) }
+            else { try c.sendByPubkey(pubkey, body: part, toApp: app) }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
     }
 
     /// Waits up to `seconds` for a direct channel with `token` (opening one underneath).
@@ -516,10 +590,33 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
 
     /// The message goes up ONCE to my mailbox, encrypted with a fresh key; `pubkey` gets the notice
     /// (URL, key and hash) sealed to `keys`: every device of the person opens the same upload.
-    private func sendViaMailbox(_ pubkey: String, _ payload: JSON, size: Int, keys: [String]) async throws {
-        guard let t = lock.withLock({ transport }) else { throw Mailbox.needsDirectOrConfig(size, bin: true) }
-        let notice = try await Mailbox.post(t, Data(payload.text.utf8), kind: "json", http: http)
-        try live().sendByPubkey(pubkey, body: try sealing.sealBinary(notice, to: keys), toApp: app)
+    /// If the mailbox fails, the next step (the proxy in parts), saying so (`SendProblem`). Without a
+    /// mailbox configured (`no-mailbox`) it just goes on. The notice carries the message id and this
+    /// instance, for the «could not download it».
+    private func sendViaMailbox(_ pubkey: String, token: String?, _ payload: JSON, size: Int, keys: [String]) async throws {
+        let c = try live()
+        let id = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        if let t = lock.withLock({ transport }) {
+            do {
+                let notice = try await Mailbox.post(t, Data(payload.text.utf8), kind: "json", http: http)
+                var withId = notice.object ?? [:]
+                withId["id"] = .string(id); withId["via"] = .string("mailbox"); withId["rid"] = .string(instanceId)
+                try c.sendByPubkey(pubkey, body: try sealing.sealBinary(.object(withId), to: keys), toApp: app)
+                let now = Date()
+                lock.withLock {
+                    bigSent = bigSent.filter { now.timeIntervalSince($0.value.at) < Self.bigKeep }
+                    bigSent[id] = BigSent(pubkey: pubkey, token: token, payload: payload, keys: keys, size: size, at: now)
+                }
+                return
+            } catch {
+                let code = ProfileTransport.codeOf(error) ?? "mailbox-failed"
+                if code != "no-mailbox" && code != "no-transport-permission" {
+                    problem(SendProblem(type: "transport_step_failed", id: id, to: pubkey, step: "mailbox", code: code, remote: false))
+                }
+            }
+        }
+        try await sendProxyParts(c, token: token, pubkey: pubkey, payload, keys: keys, size: size)
+        if let token { lock.withLock { direct }?.upgrade(token) }
     }
 
     /// The encryption key of an identity, VERIFIED against its signature. Throws with `code`.
@@ -562,7 +659,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         if sealed.count > Mailbox.proxyPartBytes {
             if let d, await waitDirect(token), try sendDirectParts(d, token, payload, keys: keys, pubkey: pk) { return }
             if lock.withLock({ transport }) != nil, let pk {
-                try await sendViaMailbox(pk, payload, size: sealed.count, keys: keys)
+                try await sendViaMailbox(pk, token: token, payload, size: sealed.count, keys: keys)
                 return
             }
             guard sealed.count <= Mailbox.relayMaxBytes else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
@@ -637,7 +734,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         let keys = recipientEncPubs.isEmpty ? [try await c.encPubOf(pubkey)] : recipientEncPubs
         let sealed = try sealing.sealBinary(payload, to: keys)
         if sealed.count > Mailbox.proxyPartBytes {
-            if lock.withLock({ transport }) != nil { try await sendViaMailbox(pubkey, payload, size: sealed.count, keys: keys); return }
+            if lock.withLock({ transport }) != nil { try await sendViaMailbox(pubkey, token: nil, payload, size: sealed.count, keys: keys); return }
             guard sealed.count <= Mailbox.queueMaxBytes else { throw Mailbox.needsDirectOrConfig(sealed.count, bin: true) }
             for part in try sealedParts(payload, keys: keys, max: Mailbox.proxyPartBytes) {
                 try c.sendByPubkey(pubkey, body: part, quiet: quiet, toApp: app)

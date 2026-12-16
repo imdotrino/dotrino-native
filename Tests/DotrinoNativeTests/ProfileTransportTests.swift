@@ -97,6 +97,14 @@ final class MailboxTests: XCTestCase {
         do { try await block(); XCTFail("expected \(expected)") } catch let e as Mailbox.MailboxError { XCTAssertEqual(e.code, expected) } catch { XCTFail("\(error)") }
     }
 
+    func testTheCouldNotDownloadItIsRecognised() {
+        // The same shape proxy-client 0.75.0 sends (`MAILBOX_NACK_TAG`).
+        let nack: JSON = ["t": "__dotrino_mailbox_nack", "id": "m1", "rid": "r", "code": "mailbox-fetch-failed"]
+        XCTAssertTrue(Mailbox.isNack(nack))
+        XCTAssertFalse(Mailbox.isNotice(nack))
+        XCTAssertFalse(Mailbox.isNack(["t": "__dotrino_mailbox_nack"]))
+    }
+
     func testPostThenFetchRoundTrips() async throws {
         let bytes = Data((0..<1_000_000).map { UInt8($0 % 251) })
         let notice = try await Mailbox.post(Src(), bytes, kind: "bin", http: http)

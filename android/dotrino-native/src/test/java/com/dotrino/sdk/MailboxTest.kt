@@ -29,6 +29,14 @@ class MailboxTest {
         try { block(); fail("expected $expected") } catch (e: Mailbox.MailboxError) { assertEquals(expected, e.code) }
     }
 
+    @Test fun theCouldNotDownloadItIsRecognised() {
+        // The same shape proxy-client 0.75.0 sends (`MAILBOX_NACK_TAG`).
+        val nack = JsonObject(mapOf("t" to JsonPrimitive("__dotrino_mailbox_nack"), "id" to JsonPrimitive("m1"), "rid" to JsonPrimitive("r"), "code" to JsonPrimitive("mailbox-fetch-failed")))
+        assertTrue(Mailbox.isNack(nack))
+        assertTrue(!Mailbox.isNotice(nack))
+        assertTrue(!Mailbox.isNack(JsonObject(mapOf("t" to JsonPrimitive("__dotrino_mailbox_nack")))))
+    }
+
     @Test fun postThenFetchRoundTrips() = runBlocking {
         val bytes = ByteArray(1_000_000) { (it % 251).toByte() }
         val notice = Mailbox.post(source, bytes, "bin", http)

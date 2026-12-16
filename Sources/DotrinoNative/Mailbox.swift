@@ -61,6 +61,12 @@ public enum Mailbox {
 
     public static func isNotice(_ o: JSON?) -> Bool { o?["t"]?.string == tag }
 
+    /// «COULD NOT DOWNLOAD IT» (`MAILBOX_NACK_TAG` of mailbox.js, owner 2026-12-15): whoever cannot
+    /// download a notice tells the sender, sealed, with the message id and the instance (`rid`) the
+    /// notice carried; the sender resends it by the next step. `{ t, id, rid, via, code, status? }`.
+    public static let nackTag = "__dotrino_mailbox_nack"
+    public static func isNack(_ o: JSON?) -> Bool { o?["t"]?.string == nackTag && o?["id"]?.string != nil }
+
     /// The id of the message a notice points to, or nil if it brings none (senders before proxy-client 0.71.0).
     public static func messageId(_ notice: JSON) -> String? {
         notice["id"]?.string.flatMap { !$0.isEmpty && $0.count <= 64 ? $0 : nil }
