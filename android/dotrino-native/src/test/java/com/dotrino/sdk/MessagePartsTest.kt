@@ -70,18 +70,42 @@ class MessagePartsTest {
         } catch (e: MessageParts.PartError) { assertEquals("bad-part", e.code) }
     }
 
-    @Test fun whatStopsGettingPartsExpiresAndIsSaid() {
+    @Test fun whatStopsGettingPartsIsAskedForThenExpiresAndIsSaid() {
         var t = 0L
         val parts = MessageParts { t }
         val expired = mutableListOf<Int>()
+        val asked = mutableListOf<Pair<List<Int>, Int>>()
         var who = ""
         parts.onExpire = { sender, _, _, missing -> expired.add(missing); who = sender }
+        parts.onAsk = { _, _, miss, _, _, asks -> asked.add(miss to asks) }
         parts.add("A", bin[0])
-        t += MessageParts.IDLE_MS + 1
-        parts.add("A", text[0])
-        assertEquals(listOf(3), expired)
+        // Parts stop coming: the missing ones are asked for, MAX_ASKS times.
+        repeat(MessageParts.MAX_ASKS) { t += MessageParts.IDLE_MS + 1; parts.tick() }
+        assertEquals(listOf(listOf(1, 2, 3) to 1, listOf(1, 2, 3) to 2, listOf(1, 2, 3) to 3), asked)
+        assertEquals(emptyList<Int>(), expired)
+        // A new part starts the count again.
+        parts.add("A", bin[2])
+        t += MessageParts.IDLE_MS + 1; parts.tick()
+        assertEquals(listOf(1, 3) to 1, asked.last())
+        repeat(MessageParts.MAX_ASKS) { t += MessageParts.IDLE_MS + 1; parts.tick() }
+        assertEquals(listOf(2), expired)
         assertEquals("the sender comes with it, to say whose message was lost", "A", who)
         // What was dropped does not complete with the rest.
-        for (i in 1 until bin.size) assertNull(parts.add("A", bin[i]))
+        assertNull(parts.add("A", bin[1]))
+    }
+
+    @Test fun anAskIsReadOnlyWhenWellFormed() {
+        assertEquals("m" to listOf(2, 0), MessageParts.readAsk(MessageParts.ask("m", listOf(2, 2, 0))))
+        assertNull(MessageParts.readAsk(MessageParts.ask("m", emptyList())))
+        assertNull(MessageParts.readAsk(MessageParts.ask("m", listOf(-1))))
+    }
+
+    @Test fun sentPartsAreKeptForTheirKeysAndGoAfterAnHour() {
+        var t = 0L
+        val sent = SentParts { t }
+        sent.keep("m", listOf(byteArrayOf(1), byteArrayOf(2)), listOf("K"))
+        assertEquals(listOf("K"), sent.get("m")!!.keys)
+        t += SentParts.KEEP_MS + 1
+        assertNull(sent.get("m"))
     }
 }

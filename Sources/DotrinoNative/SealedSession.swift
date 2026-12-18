@@ -53,11 +53,13 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         public let status: Int?
         /// The sender was told and resends it by the next step: the chat keeps waiting.
         public let retrying: Bool
+        /// Parts stopped coming and the missing ones were asked for: which ask (1 to 3).
+        public let asking: Int
         public init(fromToken: String?, fromPubkey: String?, senderEncPub: String, id: String, got: Int, of: Int, done: Bool = false, failed: Bool = false,
-                    via: String = "proxy", code: String? = nil, status: Int? = nil, retrying: Bool = false) {
+                    via: String = "proxy", code: String? = nil, status: Int? = nil, retrying: Bool = false, asking: Int = 0) {
             self.fromToken = fromToken; self.fromPubkey = fromPubkey; self.senderEncPub = senderEncPub
             self.id = id; self.got = got; self.of = of; self.done = done; self.failed = failed
-            self.via = via; self.code = code; self.status = status; self.retrying = retrying
+            self.via = via; self.code = code; self.status = status; self.retrying = retrying; self.asking = asking
         }
     }
 
@@ -187,6 +189,8 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
     public var turnError: String? { lock.withLock { turn }?.lastError }
     /// Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them.
     private let parts = MessageParts()
+    /// What went out in parts, to resend what is asked for (`__dotrino_parts_ask`).
+    private let sentParts = SentParts()
 
     /// An APNs registration: the token, the app's bundle id and the APNs environment.
     public struct PushToken: Sendable, Equatable {
@@ -286,6 +290,47 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
                 self.arriving(Arriving(fromToken: token, fromPubkey: pub, senderEncPub: sender, id: id, got: n - missing, of: n, failed: true, via: via, code: "parts-incomplete"))
             }
             self.onWarn("a message in parts stopped halfway (\(missing) of \(n) missing)", nil)
+        }
+        // PARTS STOPPED COMING (owner, 2026-12-18): the missing ones are asked for to whoever sealed
+        // them, by their connection if known, else by their key (the queue gives it to them later).
+        parts.onAsk = { [weak self] sender, id, miss, n, got, asks in
+            guard let self else { return }
+            let from = self.lock.withLock { self.arrivingFrom["\(sender)|\(id)"] }
+            if let (token, pub, via) = from {
+                self.arriving(Arriving(fromToken: token, fromPubkey: pub, senderEncPub: sender, id: id, got: got, of: n, via: via, asking: asks))
+            }
+            Task {
+                let ask = MessageParts.ask(id: id, miss: miss)
+                do {
+                    if let token = from?.0 { try await self.sendSealed(toToken: token, ask, recipientEncPubs: [sender], peerPubkey: from?.1) }
+                    else if let pub = from?.1 { try await self.sendSealed(toPubkey: pub, ask, recipientEncPubs: [sender], quiet: true) }
+                    else { self.onWarn("parts stopped coming and there is nobody to ask", nil) }
+                } catch { self.onWarn("could not ask for the missing parts", error) }
+            }
+        }
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self else { return }
+                self.parts.tick()
+            }
+        }
+    }
+
+    /// Somebody asks for parts of something I sent: resent as they went (sealed), only to a holder
+    /// of one of the keys they were sealed to; what is not kept any more is said.
+    private func onPartsAsk(_ c: ProxyConnection, _ inc: ProxyConnection.Incoming, _ payload: JSON, sender: String) async {
+        guard let (id, miss) = MessageParts.readAsk(payload) else { onWarn("a bad ask for parts", nil); return }
+        guard let sent = sentParts.get(id), sent.keys.contains(sender) else { onWarn("asked for parts I do not have (gone, or not theirs)", nil); return }
+        let pk = inc.fromPubkey ?? inc.from.flatMap { c.pubkeyOfToken($0) }
+        for i in miss where i < sent.parts.count {
+            let part = sent.parts[i]
+            do {
+                if let token = inc.from, let pk { try c.sendToOrElse(token, body: part) { try? c.sendByPubkey(pk, body: part, toApp: self.app) } }
+                else if let token = inc.from { try c.sendTo([token], body: part) }
+                else if let pk { try c.sendByPubkey(pk, body: part, toApp: app) }
+            } catch { onWarn("could not resend a part", error); return }
+            try? await Task.sleep(nanoseconds: 20_000_000)
         }
     }
 
@@ -467,6 +512,7 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         }
         guard payload.object != nil else { onWarn("dropped a sealed payload that is not an object", nil); return }
         if Mailbox.isNack(payload) { await onMailboxNack(c, inc, payload); return }
+        if MessageParts.isAsk(payload) { await onPartsAsk(c, inc, payload, sender: senderEncPub); return }
         if Mailbox.isNotice(payload) {
             // The notice from the queue is acknowledged when the file came down whole; a passing
             // failure (no network) keeps it in the proxy for the next connection.
@@ -729,11 +775,13 @@ public final class SealedSession: DotrinoNetwork.Source, @unchecked Sendable {
         let n = max(2, (whole.count + partMax - 1) / partMax)
         let size = (whole.count + n - 1) / n
         let id = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
-        return try (0..<n).map { i in
+        let out = try (0..<n).map { i in
             let slice = whole.subdata(in: (whole.startIndex + min(whole.count, i * size))..<(whole.startIndex + min(whole.count, (i + 1) * size)))
             let head: JSON = [MessageParts.tag: ["id": .string(id), "i": .int(Int64(i)), "n": .int(Int64(n))], "d": BinPack.ref(0, slice.count)]
             return try sealing.sealBinary(packed: BinPack.pack(head, [slice]), to: keys)
         }
+        sentParts.keep(id: id, parts: out, keys: keys)
+        return out
     }
 
     /// NETWORK STATS: how much came in and went out, per connection, and by which road — what

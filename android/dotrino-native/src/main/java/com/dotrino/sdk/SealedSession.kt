@@ -95,6 +95,8 @@ class SealedSession(
         val status: Int? = null,
         /** The sender was told and resends it by the next step: the chat keeps waiting. */
         val retrying: Boolean = false,
+        /** Parts stopped coming and the missing ones were asked for: which ask (1 to 3). */
+        val asking: Int = 0,
     )
 
     /** `connecting` | `online` | `offline` | `closed`; [url] is the proxy in use. */
@@ -166,6 +168,8 @@ class SealedSession(
 
     /** Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them. */
     private val parts = MessageParts()
+    /** What went out in parts, to resend what is asked for (`__dotrino_parts_ask`). */
+    private val sentParts = SentParts()
     private val messageListeners = CopyOnWriteArrayList<(Message) -> Unit>()
     private val statusListeners = CopyOnWriteArrayList<(Status) -> Unit>()
     private val eventListeners = CopyOnWriteArrayList<(ProxyConnection.Event) -> Unit>()
@@ -320,6 +324,47 @@ class SealedSession(
             arrivingFrom.remove("$sender|$id")?.let { (token, pub, via) -> arriving(Arriving(token, pub, sender, id, n - missing, n, failed = true, via = via, code = "parts-incomplete")) }
             onWarn("a message in parts stopped halfway ($missing of $n missing)", null)
         }
+        // PARTS STOPPED COMING (owner, 2026-12-18): the missing ones are asked for to whoever sealed
+        // them, by their connection if known, else by their key (the queue gives it to them later).
+        parts.onAsk = { sender, id, miss, n, got, asks ->
+            val from = arrivingFrom["$sender|$id"]
+            if (from != null) arriving(Arriving(from.first, from.second, sender, id, got, n, via = from.third, asking = asks))
+            scope.launch {
+                val (token, pub, _) = from ?: Triple(null, null, "")
+                val ask = MessageParts.ask(id, miss)
+                try {
+                    when {
+                        token != null -> sendSealedTo(token, ask, listOf(sender), pub)
+                        pub != null -> sendSealed(pub, ask, listOf(sender), quiet = true)
+                        else -> onWarn("parts stopped coming and there is nobody to ask", null)
+                    }
+                } catch (e: Exception) { onWarn("could not ask for the missing parts", e) }
+            }
+        }
+        scope.launch { while (true) { delay(5_000); parts.tick() } }
+    }
+
+    /**
+     * Somebody asks for parts of something I sent: resent as they went (sealed), only to a holder
+     * of one of the keys they were sealed to; what is not kept any more is said.
+     */
+    private fun onPartsAsk(c: ProxyConnection, inc: ProxyConnection.Incoming, payload: JsonObject, sender: String) {
+        val (id, miss) = MessageParts.readAsk(payload) ?: run { onWarn("a bad ask for parts", null); return }
+        val sent = sentParts.get(id)
+        if (sent == null || sender !in sent.keys) { onWarn("asked for parts I do not have (gone, or not theirs)", null); return }
+        val pk = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
+        scope.launch {
+            for (i in miss) {
+                val part = sent.parts.getOrNull(i) ?: continue
+                val token = inc.from
+                when {
+                    token != null && pk != null -> c.sendToOrElse(token, part) { c.sendByPubkey(pk, part, toApp = app) }
+                    token != null -> c.sendTo(listOf(token), part)
+                    pk != null -> c.sendByPubkey(pk, part, toApp = app)
+                }
+                delay(20)
+            }
+        }
     }
 
     /** A part: rejoined, and said how far it got. The whole message once the last one is in; null until then. */
@@ -469,6 +514,7 @@ class SealedSession(
         }
         if (payload !is JsonObject) { onWarn("dropped a sealed payload that is not an object", null); return }
         if (Mailbox.isNack(payload)) { scope.launch { onMailboxNack(c, inc, payload) }; return }
+        if (MessageParts.isAsk(payload)) { onPartsAsk(c, inc, payload, senderEncPub); return }
         if (Mailbox.isNotice(payload)) {
             // The notice from the queue is acknowledged when the file came down whole; a passing
             // failure (no network) keeps it in the proxy for the next connection.
@@ -598,7 +644,7 @@ class SealedSession(
     private suspend fun sendProxyParts(c: ProxyConnection, token: String?, pubkey: String, payload: JsonObject, keys: List<String>, size: Int) {
         if (size > (if (token != null) Mailbox.RELAY_MAX_BYTES else Mailbox.QUEUE_MAX_BYTES)) throw Mailbox.needsDirectOrConfig(size, true)
         val toQueue = size <= Mailbox.QUEUE_MAX_BYTES
-        for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
+        for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES, sentParts)) {
             when {
                 token != null && toQueue -> c.sendToOrElse(token, part) { c.sendByPubkey(pubkey, part, toApp = app) }
                 token != null -> c.sendTo(listOf(token), part)
@@ -695,7 +741,7 @@ class SealedSession(
             if (sealed.size > Mailbox.RELAY_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
             // A dead token sends the rest to the queue only if the whole message fits there.
             val toQueue = if (sealed.size <= Mailbox.QUEUE_MAX_BYTES) pk else null
-            for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
+            for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES, sentParts)) {
                 if (toQueue != null) c.sendToOrElse(token, part) { c.sendByPubkey(toQueue, part, toApp = app) }
                 else c.sendTo(listOf(token), part)
                 delay(20)
@@ -718,7 +764,7 @@ class SealedSession(
      */
     private suspend fun sendDirectParts(d: DirectTransport, token: String, payload: JsonObject, keys: List<String>, pubkey: String?): Boolean {
         var total = 0
-        directParts(sealing, payload, keys).forEachIndexed { i, sealed ->
+        directParts(sealing, payload, keys, sentParts).forEachIndexed { i, sealed ->
             if (!d.sendBinary(token, sealed)) {
                 if (i == 0) return false
                 throw SessionError("the direct channel dropped in the middle of a message in parts", "direct-lost")
@@ -752,7 +798,7 @@ class SealedSession(
         if (sealed.size > Mailbox.PROXY_PART_BYTES) {
             if (transport != null) { sendViaMailbox(pubkey, null, payload, sealed.size, keys); return@withContext }
             if (sealed.size > Mailbox.QUEUE_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
-            for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES)) {
+            for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES, sentParts)) {
                 c.sendByPubkey(pubkey, part, quiet, toApp = app)
                 delay(20)
             }
@@ -790,11 +836,11 @@ class SealedSession(
  * package cut in at least two slices of up to [SealedSession.DIRECT_PART_BYTES], each slice the
  * bytes of a part `{ __dotrino_part: {id, i, n}, d }`, every part sealed on its own.
  */
-internal suspend fun directParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>): List<ByteArray> =
-    sealedParts(sealing, payload, keys, SealedSession.DIRECT_PART_BYTES)
+internal suspend fun directParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>, sent: SentParts? = null): List<ByteArray> =
+    sealedParts(sealing, payload, keys, SealedSession.DIRECT_PART_BYTES, sent)
 
 /** [payload] in sealed BINARY parts of up to [max] bytes: the same as [directParts], for any road. */
-internal suspend fun sealedParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>, max: Int): List<ByteArray> {
+internal suspend fun sealedParts(sealing: IdentitySealing, payload: JsonObject, keys: List<String>, max: Int, sent: SentParts? = null): List<ByteArray> {
     val whole = BinPack.pack(payload)
     val n = maxOf(2, (whole.size + max - 1) / max)
     val size = (whole.size + n - 1) / n
@@ -806,5 +852,5 @@ internal suspend fun sealedParts(sealing: IdentitySealing, payload: JsonObject, 
             "d" to BinPack.ref(0, slice.size),
         ))
         sealing.sealBinaryPacked(BinPack.pack(head, listOf(slice)), keys)
-    }
+    }.also { sent?.keep(id, it, keys) }
 }

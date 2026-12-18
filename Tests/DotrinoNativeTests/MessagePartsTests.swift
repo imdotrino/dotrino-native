@@ -68,16 +68,43 @@ final class MessagePartsTests: XCTestCase {
         }
     }
 
-    func testWhatStopsGettingPartsExpiresAndIsSaid() throws {
+    func testWhatStopsGettingPartsIsAskedForThenExpiresAndIsSaid() throws {
         var t = Date(timeIntervalSince1970: 0)
         let parts = MessageParts(now: { t })
         var expired: [Int] = []
+        var asked: [([Int], Int)] = []
         parts.onExpire = { _, _, _, missing in expired.append(missing) }
+        parts.onAsk = { _, _, miss, _, _, asks in asked.append((miss, asks)) }
         _ = try parts.add(sender: "A", packed: bin[0])
-        t = t.addingTimeInterval(MessageParts.idle + 1)
-        _ = try parts.add(sender: "A", json: text[0])
-        XCTAssertEqual(expired, [3])
+        // Parts stop coming: the missing ones are asked for, maxAsks times.
+        for _ in 0..<MessageParts.maxAsks { t = t.addingTimeInterval(MessageParts.idle + 1); parts.tick() }
+        XCTAssertEqual(asked.map { $0.0 }, [[1, 2, 3], [1, 2, 3], [1, 2, 3]])
+        XCTAssertEqual(asked.map { $0.1 }, [1, 2, 3])
+        XCTAssertEqual(expired, [])
+        // A new part starts the count again.
+        _ = try parts.add(sender: "A", packed: bin[2])
+        t = t.addingTimeInterval(MessageParts.idle + 1); parts.tick()
+        XCTAssertEqual(asked.last?.0, [1, 3])
+        XCTAssertEqual(asked.last?.1, 1)
+        for _ in 0..<MessageParts.maxAsks { t = t.addingTimeInterval(MessageParts.idle + 1); parts.tick() }
+        XCTAssertEqual(expired, [2])
         // What was dropped does not complete with the rest.
-        for i in 1..<bin.count { XCTAssertNil(try parts.add(sender: "A", packed: bin[i])) }
+        XCTAssertNil(try parts.add(sender: "A", packed: bin[1]))
+    }
+
+    func testAnAskIsReadOnlyWhenWellFormed() {
+        let r = MessageParts.readAsk(MessageParts.ask(id: "m", miss: [2, 2, 0]))
+        XCTAssertEqual(r?.id, "m"); XCTAssertEqual(r?.miss, [2, 0])
+        XCTAssertNil(MessageParts.readAsk(MessageParts.ask(id: "m", miss: [])))
+        XCTAssertNil(MessageParts.readAsk(MessageParts.ask(id: "m", miss: [-1])))
+    }
+
+    func testSentPartsAreKeptForTheirKeysAndGoAfterAnHour() {
+        var t = Date(timeIntervalSince1970: 0)
+        let sent = SentParts(now: { t })
+        sent.keep(id: "m", parts: [Data([1]), Data([2])], keys: ["K"])
+        XCTAssertEqual(sent.get("m")?.keys, ["K"])
+        t = t.addingTimeInterval(SentParts.keep + 1)
+        XCTAssertNil(sent.get("m"))
     }
 }
