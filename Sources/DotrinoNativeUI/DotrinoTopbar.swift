@@ -145,15 +145,19 @@ extension DotrinoTopbar {
                 ForEach(profiles) { e in
                     Button { if !inUse(e) { switchTo(e.id) } } label: {
                         HStack(spacing: 12) {
+                            // The unread circle sits ON the avatar, as on the bar's avatar (owner, 2026-12-18).
                             DotrinoAvatarView(seed: e.seed, photo: e.avatar).frame(width: 36, height: 36)
+                                .overlay(alignment: .topTrailing) {
+                                    if waiting.contains(e.id) {
+                                        waitingDot(13).offset(x: 3, y: -3)
+                                            .accessibilityLabel(lang.text("dotrino_profile_waiting", in: .module)).accessibilityIdentifier("profile-waiting-\(e.id)")
+                                    }
+                                }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(e.name ?? lang.text("dotrino_profile_unnamed", in: .module)).font(inUse(e) ? .body.weight(.bold) : .body)
                                 if let l = e.login { Text(l).font(.caption).foregroundColor(DotrinoPalette.muted) }
                             }
                             Spacer()
-                            if waiting.contains(e.id) {
-                                waitingDot(14).accessibilityLabel(lang.text("dotrino_profile_waiting", in: .module)).accessibilityIdentifier("profile-waiting-\(e.id)")
-                            }
                             if inUse(e) { Image(systemName: "checkmark").foregroundColor(DotrinoPalette.accent) }
                         }.padding(.vertical, 6).foregroundColor(DotrinoPalette.fg)
                     }

@@ -261,13 +261,16 @@ class DotrinoTopbar(
             for (e in entries) list.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(px(4), px(8), px(4), px(8)); tag = "profile-" + e.id
-                addView(DotrinoAvatarView(activity, e.seed, e.avatar), LinearLayout.LayoutParams(px(36), px(36)))
+                // The unread circle sits ON the avatar, as on the bar's avatar (owner, 2026-12-18).
+                addView(android.widget.FrameLayout(activity).apply {
+                    addView(DotrinoAvatarView(activity, e.seed, e.avatar), android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    if (e.id in waiting) addView(waitingDot(14).apply { tag = "profile-waiting-" + e.id }, android.widget.FrameLayout.LayoutParams(px(14), px(14), Gravity.TOP or Gravity.END))
+                }, LinearLayout.LayoutParams(px(36), px(36)))
                 addView(TextView(activity).apply {
                     text = (e.name ?: activity.getString(R.string.dotrino_profile_unnamed)) + (e.login?.let { "\n$it" } ?: "")
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); setTextColor(color(R.color.dotrino_fg)); setPadding(px(12), 0, 0, 0)
                     if (inUse(e)) setTypeface(typeface, Typeface.BOLD)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                if (e.id in waiting) addView(waitingDot(16).apply { tag = "profile-waiting-" + e.id }, LinearLayout.LayoutParams(px(16), px(16)).apply { marginEnd = px(8) })
                 if (inUse(e)) addView(TextView(activity).apply { text = "✓"; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(color(R.color.dotrino_accent)) })
                 else setOnClickListener {
                     isEnabled = false
