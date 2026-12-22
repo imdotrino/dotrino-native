@@ -109,6 +109,16 @@ class SealedSession(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var conn: ProxyConnection? = null
 
+    private val openingNow = java.util.concurrent.atomic.AtomicInteger(0)
+    /**
+     * HOW MANY ARRIVED AND ARE STILL BEING OPENED (owner, 2026-12-22: «las notificaciones se las
+     * come»). Opening an envelope asks the identity app, which on a phone just woken takes seconds:
+     * the app does not know of the message yet, so «nothing came» is only true with this at zero.
+     */
+    val opening: Int get() = openingNow.get()
+    /** How many times this session got online: it moves when a NEW connection is up. */
+    @Volatile var connections: Int = 0; private set
+
     /**
      * THE ACCOUNT'S CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): my other devices, with
      * their encryption key. With them, every connection asks them on identifying what they keep for
@@ -418,7 +428,10 @@ class SealedSession(
                 try {
                     c.connect()
                     // The queue's acknowledgement waits for the envelope to be opened and handed over.
-                    c.onMessage { inc -> inc.ack?.hold(); scope.launch { try { deliver(c, inc) } finally { inc.ack?.release() } } }
+                    c.onMessage { inc ->
+                        inc.ack?.hold(); openingNow.incrementAndGet()
+                        scope.launch { try { deliver(c, inc) } finally { inc.ack?.release(); openingNow.decrementAndGet() } }
+                    }
                     c.onEvent { e ->
                         // A peer that left takes its direct channel with it (tokens are not reused).
                         if (e is ProxyConnection.Event.PeerGone) runCatching { direct?.close(e.token) }
@@ -440,6 +453,7 @@ class SealedSession(
                     direct?.let { d -> turn?.start(d) }
                     scope.launch { registerPush(c) }
                     fails = 0
+                    connections++
                     setStatus(Status("online", u))
                     onlineListeners.forEach { runCatching { it() } }
                     val why = c.awaitClosed()
@@ -460,6 +474,13 @@ class SealedSession(
             setStatus(Status("closed", url))
         }
     }
+
+    /**
+     * Drops this connection and opens another. For when it looks alive and is not: Android froze the
+     * app and the socket died meanwhile, and what the proxy delivered there nobody saw. The new one
+     * empties the queue and asks the account's devices for what never arrived ([accountMembers]).
+     */
+    fun reconnect() { conn?.close() }
 
     /** Waits until online (or [timeoutMs] passes). */
     suspend fun awaitOnline(timeoutMs: Long = 15_000): Boolean {
