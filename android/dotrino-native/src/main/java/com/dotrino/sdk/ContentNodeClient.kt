@@ -56,12 +56,12 @@ class ContentNodeClient private constructor(
         /** The content nodes of the account that are ON. Empty is normal: most people have none. */
         suspend fun find(profile: Profile, conn: ProxyConnection): List<String> {
             val all = RemoteAgent.candidates(profile).map { it.first }
-            val found = RemoteAgent.probe(conn, all)
+            val found = RemoteAgent.probe(conn, all, kind = KIND)
             return all.filter { found[it] == KIND }
         }
 
         suspend fun open(profile: Profile, conn: ProxyConnection, proxyUrl: String, agentPubkey: String, catchUp: (suspend () -> Profile)? = null): ContentNodeClient =
-            ContentNodeClient(conn, RemoteAgent.open(profile, conn, agentPubkey, catchUp = catchUp), proxyUrl)
+            ContentNodeClient(conn, RemoteAgent.open(profile, conn, agentPubkey, catchUp = catchUp, kind = KIND), proxyUrl)
     }
 
     private val rid = AtomicLong(0)

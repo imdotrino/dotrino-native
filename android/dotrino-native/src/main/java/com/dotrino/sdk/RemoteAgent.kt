@@ -149,8 +149,11 @@ object RemoteAgent {
      * Ask each key what it is, WITHOUT opening a session: the ones running an agent answer
      * with their `kind` (`terminal-agent`, `ia-agent`). Ephemeral: who is off is neither queued
      * nor rung. Returns key → kind for those that answered within [timeoutMs].
+     *
+     * [kind]: only the agents of that kind are wanted, and only they answer. On a computer with
+     * Dotrino Identity several agents share one key, and without it whoever answers last wins.
      */
-    suspend fun probe(conn: ProxyConnection, pubkeys: List<String>, timeoutMs: Long = 3000): Map<String, String?> {
+    suspend fun probe(conn: ProxyConnection, pubkeys: List<String>, timeoutMs: Long = 3000, kind: String? = null): Map<String, String?> {
         val byNonce = pubkeys.associateBy { Crypto.b64(Crypto.randomBytes(9)) }
         val found = java.util.concurrent.ConcurrentHashMap<String, String>()
         val off = conn.onMessage { m ->
@@ -159,7 +162,7 @@ object RemoteAgent {
             found[pub] = (m.payload["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
         }
         try {
-            for ((n, pub) in byNonce) conn.sendByPubkey(pub, buildJsonObject { put("type", PING); put("n", n) }, ephemeral = true)
+            for ((n, pub) in byNonce) conn.sendByPubkey(pub, buildJsonObject { put("type", PING); put("n", n); if (kind != null) put("kind", kind) }, ephemeral = true)
             val until = System.currentTimeMillis() + timeoutMs
             while (found.size < pubkeys.size && System.currentTimeMillis() < until) delay(60)
         } finally { off() }
@@ -189,11 +192,14 @@ object RemoteAgent {
          * again against what it returns. Without it, `stale-record` stops the session.
          */
         catchUp: (suspend () -> Profile)? = null,
+        /** Which agent of that machine it is for (`terminal-agent`): several may share its key. */
+        kind: String? = null,
     ): Session {
         val cert = profile.vault?.cert ?: throw RemoteAgentError("this profile is not linked to a vault", "no-vault")
         val (ephPriv, ephPub) = makeEphemeral()
         val data = buildJsonObject {
             put("op", HS); put("eph", ephPub); put("publickey", profile.publickey); put("ts", System.currentTimeMillis())
+            if (kind != null) put("kind", kind)
         }
         val signature = profile.signData(data)
 

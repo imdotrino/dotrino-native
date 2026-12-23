@@ -96,7 +96,10 @@ public enum RemoteAgent {
     /// Ask each key what it is, WITHOUT opening a session: the ones running an agent answer with
     /// their `kind` (`terminal-agent`, `ia-agent`). Ephemeral: who is off is neither queued nor
     /// rung. Returns key → kind for those that answered within [timeout].
-    public static func probe(_ conn: ProxyConnection, _ pubkeys: [String], timeout: TimeInterval = 3) async throws -> [String: String?] {
+    ///
+    /// [kind]: only the agents of that kind are wanted, and only they answer. On a computer with
+    /// Dotrino Identity several agents share one key, and without it whoever answers last wins.
+    public static func probe(_ conn: ProxyConnection, _ pubkeys: [String], timeout: TimeInterval = 3, kind: String? = nil) async throws -> [String: String?] {
         var byNonce: [String: String] = [:]
         for p in pubkeys { byNonce[Crypto.b64(Crypto.randomBytes(9))] = p }
         let lock = NSLock()
@@ -106,7 +109,11 @@ public enum RemoteAgent {
             lock.withLock { _ = found.updateValue(m.payload["kind"]?.string, forKey: pub) }
         }
         defer { off() }
-        for (n, pub) in byNonce { try conn.sendByPubkey(pub, ["type": .string(ping), "n": .string(n)], ephemeral: true) }
+        for (n, pub) in byNonce {
+            var msg: [String: JSON] = ["type": .string(ping), "n": .string(n)]
+            if let kind { msg["kind"] = .string(kind) }
+            try conn.sendByPubkey(pub, .object(msg), ephemeral: true)
+        }
         let until = Date().addingTimeInterval(timeout)
         while lock.withLock({ found.count }) < pubkeys.count && Date() < until { try await Task.sleep(nanoseconds: 60_000_000) }
         return lock.withLock { found }
@@ -138,11 +145,15 @@ public enum RemoteAgent {
     /// [catchUp] puts this phone's record up to date ([ActaSync.catchUp]): called ONCE, when the
     /// agent's paper names a newer record than mine (`stale-record`), and the ack is judged again
     /// against what it returns. Without it, `stale-record` stops the session.
-    public static func open(_ profile: Profile, _ conn: ProxyConnection, _ agentPubkey: String, timeout: TimeInterval = 20,
+    ///
+    /// [kind]: which agent of that machine it is for (`terminal-agent`): several may share its key.
+    public static func open(_ profile: Profile, _ conn: ProxyConnection, _ agentPubkey: String, timeout: TimeInterval = 20, kind: String? = nil,
                             catchUp: (() async throws -> Profile)? = nil) async throws -> Session {
         guard let cert = profile.vault?.cert else { throw RemoteAgentError("this profile is not linked to a vault", code: "no-vault") }
         let (ephPriv, ephPub) = makeEphemeral()
-        let data: JSON = ["op": .string(hs), "eph": .string(ephPub), "publickey": .string(profile.publickey), "ts": .int(nowMs())]
+        var d: [String: JSON] = ["op": .string(hs), "eph": .string(ephPub), "publickey": .string(profile.publickey), "ts": .int(nowMs())]
+        if let kind { d["kind"] = .string(kind) }
+        let data = JSON.object(d)
         let signature = try profile.signData(data)
 
         // The ack is matched by MY ephemeral key, so two sessions opening at once do not take each other's.
