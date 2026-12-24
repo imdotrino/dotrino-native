@@ -50,8 +50,9 @@ class FriendsTest {
 
     /** El proxio, en memoria: tokens, pubkeys, llaves anunciadas y códigos. Todo sellado de verdad. */
     private class Net {
-        val byToken = HashMap<String, Phone>()
-        val codes = HashMap<String, String>()
+        val byToken = java.util.concurrent.ConcurrentHashMap<String, Phone>()
+        // Each person asks for a code from its own coroutine: a plain map lost entries («bad code»).
+        val codes = java.util.concurrent.ConcurrentHashMap<String, String>()
         var codeTtl = 60_000L
         var codeCalls = 0
         inner class Phone(val name: String, val keys: SoftKeys = SoftKeys(), acta: JsonObject? = null) : FriendsTransport {

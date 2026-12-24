@@ -68,6 +68,8 @@ class SealedSession(
         val queuedAt: Long?,
         /** It came through the sender's mailbox (§4 of the transport design), already checked. */
         val viaMailbox: Boolean = false,
+        /** The queue's acknowledgement: whoever finishes with the message later holds it ([Arrivals.track]). */
+        val ack: ProxyConnection.QueueAck? = null,
     )
 
     /**
@@ -118,6 +120,17 @@ class SealedSession(
     val opening: Int get() = openingNow.get()
     /** How many times this session got online: it moves when a NEW connection is up. */
     @Volatile var connections: Int = 0; private set
+    /** When the last of them came up (0 = none yet). */
+    @Volatile var onlineAt: Long = 0; private set
+    /** The federated proxies of this session, and when each one was last connected to. */
+    val proxies: Int get() = urls.distinct().size
+    private val openedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun openedSince(since: Long): Int = openedAt.values.count { it >= since }
+    /** What the proxy brought, so a ring knows if what rang is already here ([RingWait]). */
+    val came = RingArrivals()
+    private val notOpened = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Arrived and could not be opened because the keys did not answer: the proxy still has them, if they came from its queue. */
+    val unopened: Int get() = notOpened.get()
 
     /**
      * THE ACCOUNT'S CDN (`@dotrino/proxy-client` docs/cdn-de-la-cuenta.md): my other devices, with
@@ -174,7 +187,9 @@ class SealedSession(
     suspend fun cdnAsk() { conn?.cdnAsk() }
     @Volatile private var closed = false
     private var loop: Job? = null
-    private var urlIndex = 0
+    @Volatile private var urlIndex = 0
+    /** It went to another proxy only to look ([reconnect]): if that one does not answer, back at once. */
+    @Volatile private var looking = false
 
     /** Big messages arrive in parts (`parts.js`): rejoined here, before the app sees them. */
     private val parts = MessageParts()
@@ -368,9 +383,10 @@ class SealedSession(
                 val part = sent.parts.getOrNull(i) ?: continue
                 val token = inc.from
                 when {
-                    token != null && pk != null -> c.sendToOrElse(token, part) { c.sendByPubkey(pk, part, toApp = app) }
+                    // They asked for it: it is awake, or it will be. No ring.
+                    token != null && pk != null -> c.sendToOrElse(token, part) { c.sendByPubkey(pk, part, quiet = true, toApp = app) }
                     token != null -> c.sendTo(listOf(token), part)
-                    pk != null -> c.sendByPubkey(pk, part, toApp = app)
+                    pk != null -> c.sendByPubkey(pk, part, quiet = true, toApp = app)
                 }
                 delay(20)
             }
@@ -428,8 +444,10 @@ class SealedSession(
                 try {
                     c.connect()
                     // The queue's acknowledgement waits for the envelope to be opened and handed over.
+                    var upAt = Long.MAX_VALUE
                     c.onMessage { inc ->
                         inc.ack?.hold(); openingNow.incrementAndGet()
+                        if (!isSignal(inc.payload)) came.add(inc.queued, inc.queuedAt, upAt)
                         scope.launch { try { deliver(c, inc) } finally { inc.ack?.release(); openingNow.decrementAndGet() } }
                     }
                     c.onEvent { e ->
@@ -452,7 +470,9 @@ class SealedSession(
                     catch (e: Exception) { onWarn("could not announce my encryption key", e) }
                     direct?.let { d -> turn?.start(d) }
                     scope.launch { registerPush(c) }
-                    fails = 0
+                    fails = 0; looking = false
+                    upAt = System.currentTimeMillis()
+                    openedAt[u] = upAt; onlineAt = upAt
                     connections++
                     setStatus(Status("online", u))
                     onlineListeners.forEach { runCatching { it() } }
@@ -467,7 +487,7 @@ class SealedSession(
                     fails++
                     setStatus(Status("offline", u, e.message))
                     onWarn("connection to $u failed", e)
-                    if (fails >= FAILS_BEFORE_FAILOVER && urls.size > 1) { urlIndex++; fails = 0 }
+                    if ((looking || fails >= FAILS_BEFORE_FAILOVER) && urls.size > 1) { urlIndex++; fails = 0; looking = false }
                 }
                 delay(minOf(MAX_BACKOFF_MS, 1000L shl minOf(fails, 5)))
             }
@@ -479,8 +499,13 @@ class SealedSession(
      * Drops this connection and opens another. For when it looks alive and is not: Android froze the
      * app and the socket died meanwhile, and what the proxy delivered there nobody saw. The new one
      * empties the queue and asks the account's devices for what never arrived ([accountMembers]).
+     * [other]: to the next of [urls]. Each federated proxy has its own queue, and what waits in one is
+     * not handed over by another.
      */
-    fun reconnect() { conn?.close() }
+    fun reconnect(other: Boolean = false) {
+        if (other && urls.size > 1) { urlIndex++; looking = true }
+        conn?.close()
+    }
 
     /** Waits until online (or [timeoutMs] passes). */
     suspend fun awaitOnline(timeoutMs: Long = 15_000): Boolean {
@@ -503,10 +528,61 @@ class SealedSession(
 
     private fun live(): ProxyConnection = conn ?: throw SessionError("not connected to the proxy", "disconnected")
 
+    /**
+     * WHAT EACH MESSAGE'S RING SAYS ([RingMark.of] for the messenger's): sealed to whoever gets it, so
+     * their phone knows which chat it is before the network. Null = this app does not mark its rings.
+     */
+    @Volatile var ringMark: ((JsonObject) -> RingMark?)? = null
+
+    /**
+     * To the queue of [pubkey], with its mark. What is not for announcing does not ring at all, whatever
+     * road brought it here: an ack that went by token and found it dead used to ring their phone.
+     */
+    private suspend fun toQueue(c: ProxyConnection, pubkey: String, body: ByteArray, payload: JsonObject, keys: List<String>, quiet: Boolean = false) {
+        val mark = ringMark?.invoke(payload)
+        val silent = quiet || mark?.kind == RingMark.Kind.NONE
+        val ring = if (silent || mark == null || keys.isEmpty()) null else try { RingMark.seal(mark, profile, keys.first()) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { onWarn("could not seal the mark of a ring: it goes without one", e); null }
+        c.sendByPubkey(pubkey, body, silent, toApp = app, ring = ring)
+    }
+
+    /** [toQueue] from the proxy's «that token is gone», which does not wait. */
+    private fun toQueueSoon(c: ProxyConnection, pubkey: String, body: ByteArray, payload: JsonObject, keys: List<String>) {
+        scope.launch {
+            try { toQueue(c, pubkey, body, payload, keys) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { onWarn("a message for a connection that is gone could not be queued", e) }
+        }
+    }
+
+    private fun isSignal(payload: JsonObject) = (payload["t"] as? JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }
+
+    /**
+     * THE KEYS LIVE IN ANOTHER APP, and on a phone just woken it may not answer in time (dueño,
+     * 2026-12-24: notices eaten). That was taken for «this is not for me»: the message was dropped
+     * without a word, acknowledged, and the proxy deleted it. Now it is asked again, and if it still
+     * does not answer, the message stays in the proxy and is counted ([unopened]).
+     * Null: it is not for me, was tampered with, or could not be opened now.
+     */
+    private suspend fun <T : Any> opened(inc: ProxyConnection.Incoming, open: suspend () -> T): T? {
+        for (wait in longArrayOf(500, 1_500, -1)) {
+            try { return open() }
+            catch (e: kotlinx.coroutines.CancellationException) { inc.ack?.keep(); throw e }
+            catch (e: Exception) {
+                val code = (e as? IdentityClient.IdentityError)?.code ?: if (e is android.os.RemoteException) IdentityClient.GONE else return null
+                if (wait >= 0) { delay(wait); continue }
+                notOpened.incrementAndGet(); inc.ack?.keep()
+                onWarn("a message could not be opened, the keys did not answer ($code)" + (if (inc.ack != null) ": it stays in the proxy" else ""), null)
+            }
+        }
+        return null
+    }
+
     private suspend fun deliver(c: ProxyConnection, inc: ProxyConnection.Incoming) {
         // The signalling of the direct road is a control frame of the transport (like the
         // greeting): it carries no user content and goes to the WebRTC layer, not the app.
-        if ((inc.payload["t"] as? kotlinx.serialization.json.JsonPrimitive)?.content.let { it == DirectTransport.RTC_TAG || it == BleWire.TAG }) {
+        if (isSignal(inc.payload)) {
             val d = direct
             if (d != null && inc.from != null) d.handleSignal(inc.from, inc.payload)
             return
@@ -520,14 +596,14 @@ class SealedSession(
         val senderEncPub: String
         if (bin != null) {
             // Sealed to somebody else, or tampered with. Staying quiet is the point.
-            val (inner, sender) = try { sealing.openBinaryPacked(bin) } catch (e: Exception) { return }
+            val (inner, sender) = opened(inc) { sealing.openBinaryPacked(bin) } ?: return
             payload = if (MessageParts.isPart(inner.json)) {
                 // A part of a big message (`parts.js`): grouped by the key that sealed it.
                 try { part(c, inc, sender, inner.json) { parts.add(sender, inner) } ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
             } else inner.resolved()
             senderEncPub = sender
         } else {
-            val opened = try { sealing.open(inc.payload) } catch (e: Exception) { return }
+            val opened = opened(inc) { sealing.open(inc.payload) } ?: return
             payload = if (MessageParts.isPart(opened.payload)) {
                 try { part(c, inc, opened.senderEncPub, opened.payload) { parts.add(opened.senderEncPub, opened.payload) } ?: return } catch (e: MessageParts.PartError) { onWarn("dropped a bad part of a message", e); return }
             } else opened.payload
@@ -553,7 +629,7 @@ class SealedSession(
 
     private fun emit(c: ProxyConnection, inc: ProxyConnection.Incoming, payload: JsonObject, senderEncPub: String, viaMailbox: Boolean) {
         val claimed = inc.fromPubkey ?: inc.from?.let { c.pubkeyOfToken(it) }
-        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt, viaMailbox = viaMailbox)
+        val m = Message(inc.from, claimed, payload, senderEncPub, inc.queued, inc.queuedAt, viaMailbox = viaMailbox, ack = inc.ack)
         messageListeners.forEach { runCatching { it(m) } }
     }
 
@@ -632,7 +708,7 @@ class SealedSession(
             }
             val sealed = sealing.sealBinary(nack, listOf(sender))
             val from = inc.from
-            if (from != null) c.sendToOrElse(from, sealed) { c.sendByPubkey(claimed, sealed) } else c.sendByPubkey(claimed, sealed)
+            if (from != null) c.sendToOrElse(from, sealed) { c.sendByPubkey(claimed, sealed, quiet = true) } else c.sendByPubkey(claimed, sealed, quiet = true)
             true
         } catch (x: Exception) { false }
     }
@@ -664,12 +740,12 @@ class SealedSession(
      */
     private suspend fun sendProxyParts(c: ProxyConnection, token: String?, pubkey: String, payload: JsonObject, keys: List<String>, size: Int) {
         if (size > (if (token != null) Mailbox.RELAY_MAX_BYTES else Mailbox.QUEUE_MAX_BYTES)) throw Mailbox.needsDirectOrConfig(size, true)
-        val toQueue = size <= Mailbox.QUEUE_MAX_BYTES
+        val fitsQueue = size <= Mailbox.QUEUE_MAX_BYTES
         for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES, sentParts)) {
             when {
-                token != null && toQueue -> c.sendToOrElse(token, part) { c.sendByPubkey(pubkey, part, toApp = app) }
+                token != null && fitsQueue -> c.sendToOrElse(token, part) { toQueueSoon(c, pubkey, part, payload, keys) }
                 token != null -> c.sendTo(listOf(token), part)
-                else -> c.sendByPubkey(pubkey, part, toApp = app)
+                else -> toQueue(c, pubkey, part, payload, keys)
             }
             delay(20)
         }
@@ -706,7 +782,7 @@ class SealedSession(
             val notice = try { Mailbox.post(t, payload.toString().toByteArray(Charsets.UTF_8), "json", http) } catch (e: Exception) { cause = e; null }
             if (notice != null) {
                 val withId = buildJsonObject { notice.forEach { (k, v) -> put(k, v) }; put("id", id); put("via", "mailbox"); put("rid", instanceId) }
-                c.sendByPubkey(pubkey, sealing.sealBinary(withId, keys), toApp = app)
+                toQueue(c, pubkey, sealing.sealBinary(withId, keys), payload, keys)
                 val now = System.currentTimeMillis()
                 bigSent.entries.removeIf { now - it.value.at > BIG_KEEP_MS }
                 bigSent[id] = BigSent(pubkey, token, payload, keys, size, now)
@@ -761,9 +837,9 @@ class SealedSession(
             }
             if (sealed.size > Mailbox.RELAY_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
             // A dead token sends the rest to the queue only if the whole message fits there.
-            val toQueue = if (sealed.size <= Mailbox.QUEUE_MAX_BYTES) pk else null
+            val queueOf = if (sealed.size <= Mailbox.QUEUE_MAX_BYTES) pk else null
             for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES, sentParts)) {
-                if (toQueue != null) c.sendToOrElse(token, part) { c.sendByPubkey(toQueue, part, toApp = app) }
+                if (queueOf != null) c.sendToOrElse(token, part) { toQueueSoon(c, queueOf, part, payload, keys) }
                 else c.sendTo(listOf(token), part)
                 delay(20)
             }
@@ -771,7 +847,7 @@ class SealedSession(
             return@withContext
         }
         // Knowing whose it is, a dead token (they restarted) sends the SAME envelope to the queue.
-        if (pk != null) c.sendToOrElse(token, sealed) { c.sendByPubkey(pk, sealed, toApp = app) }
+        if (pk != null) c.sendToOrElse(token, sealed) { toQueueSoon(c, pk, sealed, payload, keys) }
         else c.sendTo(listOf(token), sealed)
         // And try to go direct for the next one, without waiting for anybody.
         d?.upgrade(token)
@@ -820,13 +896,13 @@ class SealedSession(
             if (transport != null) { sendViaMailbox(pubkey, null, payload, sealed.size, keys); return@withContext }
             if (sealed.size > Mailbox.QUEUE_MAX_BYTES) throw Mailbox.needsDirectOrConfig(sealed.size, true)
             for (part in sealedParts(sealing, payload, keys, Mailbox.PROXY_PART_BYTES, sentParts)) {
-                c.sendByPubkey(pubkey, part, quiet, toApp = app)
+                toQueue(c, pubkey, part, payload, keys, quiet)
                 delay(20)
             }
             return@withContext
         }
         // To the SAME app on their side (messenger → messenger): their other apps share the key.
-        c.sendByPubkey(pubkey, sealed, quiet, toApp = app)
+        toQueue(c, pubkey, sealed, payload, keys, quiet)
     }
 
     suspend fun requestPairingCode(ttlMs: Long? = null) = live().requestPairingCode(ttlMs)
