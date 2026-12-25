@@ -79,29 +79,29 @@
   "peers": {
     "card": {
       "v": 1,
-      "profileId": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"urepKthuqSAg1XhZ_lF2cc7nMzAK1lN71FziwBW6VnY\",\"y\":\"Rh7b7H6MHrmz-EqevssuMAyzCXE-5rjJm0ayqxOOsVM\",\"crv\":\"P-256\"}",
+      "profileId": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"evBsHFtwVeZLRCwmf_r4fC0XH7ImnnL_sYHkAef4NoY\",\"y\":\"NrINPWsrnNVGpb94OCaJf7hOpJhehPkUSFDZkCwcbjg\",\"crv\":\"P-256\"}",
       "seq": 3,
-      "sealedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"urepKthuqSAg1XhZ_lF2cc7nMzAK1lN71FziwBW6VnY\",\"y\":\"Rh7b7H6MHrmz-EqevssuMAyzCXE-5rjJm0ayqxOOsVM\",\"crv\":\"P-256\"}",
+      "sealedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"evBsHFtwVeZLRCwmf_r4fC0XH7ImnnL_sYHkAef4NoY\",\"y\":\"NrINPWsrnNVGpb94OCaJf7hOpJhehPkUSFDZkCwcbjg\",\"crv\":\"P-256\"}",
       "keys": [
         {
-          "pub": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"gwBFOsOTGyxlly9f3zaeykxKyw8vVQE2pJRFOGCloe0\",\"y\":\"C08jCZNTFxXinLgwImYcsWNAHu6fkeeEC_r3zmWkv4w\",\"crv\":\"P-256\"}",
-          "encPub": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"HUBYw10PPQWFEJ7fF1MpRhdWQDTMhPotRMz2f_bm0D4\",\"y\":\"dkNMP2OLA8jnX3YYpkxoQsYsDKhd9ookjh6KBcJYyT8\"}"
+          "pub": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"c_Q73j3v_1jqN91HxkCz_mAYrjNLBVn5B3xdxdcD7XE\",\"y\":\"c_RoZOmRRZdxHnqLhNbk4lG0qGhNnzozlEkKATXOcqY\",\"crv\":\"P-256\"}",
+          "encPub": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"Ll93zhJpjQHgZVcA75YkSH6UkmOT7Q9yR5yUL-0fxsk\",\"y\":\"Z-lBkXC9JgBDZ3wgfrn1YYFI3DgGIwZGzHpfMu_aVAg\"}"
         }
       ],
       "iat": 1790000000000,
-      "sig": "fsvd++AMP+taywmiHYoUmwBx1nMGHwyhmk6mSr+AYWMov6qy4sl82Dxrbch+Hvzjnh+5unhXJ3BL1ga08XSa7Q=="
+      "sig": "0TvTs7Qy7/E9D6pAj3UJdCKCg+exhOGwa62ubL/AGeOi0hZA8B4wQTzoY8i0HzvIU4CDRv04tBW5whzjT6aL/w=="
     },
-    "cardDevPub": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"gwBFOsOTGyxlly9f3zaeykxKyw8vVQE2pJRFOGCloe0\",\"y\":\"C08jCZNTFxXinLgwImYcsWNAHu6fkeeEC_r3zmWkv4w\",\"crv\":\"P-256\"}",
-    "cardDevEncPub": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"HUBYw10PPQWFEJ7fF1MpRhdWQDTMhPotRMz2f_bm0D4\",\"y\":\"dkNMP2OLA8jnX3YYpkxoQsYsDKhd9ookjh6KBcJYyT8\"}",
+    "cardDevPub": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"c_Q73j3v_1jqN91HxkCz_mAYrjNLBVn5B3xdxdcD7XE\",\"y\":\"c_RoZOmRRZdxHnqLhNbk4lG0qGhNnzozlEkKATXOcqY\",\"crv\":\"P-256\"}",
+    "cardDevEncPub": "{\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"Ll93zhJpjQHgZVcA75YkSH6UkmOT7Q9yR5yUL-0fxsk\",\"y\":\"Z-lBkXC9JgBDZ3wgfrn1YYFI3DgGIwZGzHpfMu_aVAg\"}",
     "endorsement": {
-      "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"gwBFOsOTGyxlly9f3zaeykxKyw8vVQE2pJRFOGCloe0\",\"y\":\"C08jCZNTFxXinLgwImYcsWNAHu6fkeeEC_r3zmWkv4w\",\"crv\":\"P-256\"}",
+      "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"c_Q73j3v_1jqN91HxkCz_mAYrjNLBVn5B3xdxdcD7XE\",\"y\":\"c_RoZOmRRZdxHnqLhNbk4lG0qGhNnzozlEkKATXOcqY\",\"crv\":\"P-256\"}",
       "rating": 4.5,
-      "notes": "buen trato ñ",
-      "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"v2vQKcpgFUdlVqsIsy7K4jQCdlXYSsQbsWalSyGJtMY\",\"y\":\"DKVVUxXy74MJVr2cWh9EGAnG80o8Ijtp_RjslK3yV-A\",\"crv\":\"P-256\"}",
-      "issuedAt": 1796873784879,
-      "signature": "jdR9FmXOkQxGYq7+6qLcmgS8m6f/x7G7QjwbvkY9vHn2FDmIQHUahdmLcAJURcGzQnNXRonDQgjMs9rmIbvgYA=="
+      "notes": "",
+      "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"7lz1FXa_qlYLom-d_8HIVvPgWHPj9NfkW0-d7Q_JL4M\",\"y\":\"Z2wOYI0J7T75sWQEklO1Vx1EPVh7Vvm8tRTKkZ-QRng\",\"crv\":\"P-256\"}",
+      "issuedAt": 1798193860792,
+      "signature": "PH85z2axsXAoO73WfGcLL2DXmt2CxQb5ZJ4x0ufNX2pMcuoUGxciYqjcy7ssSEAb066raaknsktLXmMYiqJgzg=="
     },
-    "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"gwBFOsOTGyxlly9f3zaeykxKyw8vVQE2pJRFOGCloe0\",\"y\":\"C08jCZNTFxXinLgwImYcsWNAHu6fkeeEC_r3zmWkv4w\",\"crv\":\"P-256\"}"
+    "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"c_Q73j3v_1jqN91HxkCz_mAYrjNLBVn5B3xdxdcD7XE\",\"y\":\"c_RoZOmRRZdxHnqLhNbk4lG0qGhNnzozlEkKATXOcqY\",\"crv\":\"P-256\"}"
   },
   "store": {
     "digests": [
@@ -1641,5 +1641,1210 @@
       "mid": "m2",
       "text": "un texto largo"
     }
+  },
+  "privateNotes": {
+    "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+    "note": "NOTA-SECRETA-de-prueba ñ",
+    "otherNote": "NOTA-DE-OTRO-de-prueba ñ",
+    "envelopes": [
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "shareable": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        }
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000
+        },
+        "shareable": null
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": null,
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "shareable": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        }
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": {
+            "text": "NOTA-SECRETA-de-prueba ñ"
+          },
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000
+        },
+        "shareable": null
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": 0,
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000
+        },
+        "shareable": null
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG",
+          "extra": "NOTA-DE-OTRO-de-prueba ñ"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "shareable": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        }
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000
+        },
+        "shareable": null
+      },
+      {
+        "in": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "clean": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        },
+        "shareable": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 3,
+          "notes": "",
+          "ratedBy": "ME",
+          "issuedAt": 1790000000000,
+          "signature": "SIG"
+        }
+      }
+    ],
+    "records": [
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000
+          },
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "notesAt": 1790000000000
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "anterior",
+          "notesAt": 1789999999999
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000
+          },
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "notesAt": 1790000000000
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "posterior",
+          "notesAt": 1790000000001
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000
+          },
+          "rating": 3,
+          "notes": "posterior",
+          "notesAt": 1790000000001
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "misma fecha",
+          "notesAt": 1790000000000
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000
+          },
+          "rating": 3,
+          "notes": "misma fecha",
+          "notesAt": 1790000000000
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": {
+              "text": "NOTA-SECRETA-de-prueba ñ"
+            },
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "la de la ficha"
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000
+          },
+          "rating": 3,
+          "notes": "la de la ficha"
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": ""
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "",
+          "notesAt": 1790000000000
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "x",
+          "notesAt": 1790000000009
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "",
+            "ratedBy": "ME",
+            "issuedAt": 1790000000000,
+            "signature": "SIG"
+          },
+          "rating": 3,
+          "notes": "x",
+          "notesAt": 1790000000009
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "notes": "sin calificar"
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "notes": "sin calificar"
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "endorsements": [
+            {
+              "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+              "rating": 3,
+              "notes": "NOTA-DE-OTRO-de-prueba ñ",
+              "ratedBy": "A",
+              "issuedAt": 1790000000000,
+              "signature": "SIG"
+            },
+            {
+              "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+              "rating": 3,
+              "notes": "",
+              "ratedBy": "B",
+              "issuedAt": 1790000000000,
+              "signature": "SIG"
+            }
+          ]
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "endorsements": [
+            {
+              "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+              "rating": 3,
+              "notes": "",
+              "ratedBy": "A",
+              "issuedAt": 1790000000000
+            },
+            {
+              "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+              "rating": 3,
+              "notes": "",
+              "ratedBy": "B",
+              "issuedAt": 1790000000000,
+              "signature": "SIG"
+            }
+          ]
+        }
+      },
+      {
+        "in": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "nickname": "Ana"
+        },
+        "out": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "lastSeen": 1790000000000,
+          "nickname": "Ana"
+        }
+      }
+    ],
+    "newer": [
+      {
+        "a": {
+          "notes": "a",
+          "notesAt": 5
+        },
+        "b": {
+          "notes": "b",
+          "notesAt": 6
+        },
+        "bIsNewer": false,
+        "out": {
+          "notes": "b",
+          "notesAt": 6
+        }
+      },
+      {
+        "a": {
+          "notes": "a",
+          "notesAt": 5
+        },
+        "b": {
+          "notes": "b",
+          "notesAt": 5
+        },
+        "bIsNewer": true,
+        "out": {
+          "notes": "a",
+          "notesAt": 5
+        }
+      },
+      {
+        "a": {
+          "notes": "",
+          "notesAt": 7
+        },
+        "b": {
+          "notes": "b",
+          "notesAt": 6
+        },
+        "bIsNewer": true,
+        "out": {
+          "notes": "",
+          "notesAt": 7
+        }
+      },
+      {
+        "a": {
+          "notes": "a",
+          "notesAt": 5
+        },
+        "b": {
+          "notes": "b"
+        },
+        "bIsNewer": true,
+        "out": {
+          "notes": "a",
+          "notesAt": 5
+        }
+      },
+      {
+        "a": {
+          "notes": "a"
+        },
+        "b": {
+          "notes": "b"
+        },
+        "bIsNewer": true,
+        "out": {
+          "notes": "b"
+        }
+      },
+      {
+        "a": {
+          "notes": "a"
+        },
+        "b": {
+          "notes": "b"
+        },
+        "bIsNewer": false,
+        "out": {
+          "notes": "a"
+        }
+      },
+      {
+        "a": {
+          "notes": "a"
+        },
+        "b": {},
+        "bIsNewer": true,
+        "out": {
+          "notes": "a"
+        }
+      },
+      {
+        "a": {},
+        "b": {
+          "notes": "b"
+        },
+        "bIsNewer": false,
+        "out": {}
+      },
+      {
+        "a": {},
+        "b": {
+          "notes": "b",
+          "notesAt": 1
+        },
+        "bIsNewer": false,
+        "out": {
+          "notes": "b",
+          "notesAt": 1
+        }
+      }
+    ],
+    "writes": [
+      {
+        "ops": [
+          [
+            "rate",
+            4,
+            "NOTA-SECRETA-de-prueba ñ"
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": 4,
+        "mine": {
+          "rating": 4,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            4.5,
+            "NOTA-SECRETA-de-prueba ñ"
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": 4.5,
+        "mine": {
+          "rating": 4.5,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            0,
+            "NOTA-SECRETA-de-prueba ñ"
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": null,
+        "mine": null
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            0,
+            ""
+          ]
+        ],
+        "notes": null,
+        "rating": 0,
+        "mine": {
+          "rating": 0,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            4,
+            ""
+          ],
+          [
+            "rate",
+            0,
+            "NOTA-SECRETA-de-prueba ñ"
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": 0,
+        "mine": {
+          "rating": 0,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            4,
+            "NOTA-SECRETA-de-prueba ñ"
+          ],
+          [
+            "rate",
+            3,
+            ""
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": 3,
+        "mine": {
+          "rating": 3,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "note",
+            "NOTA-SECRETA-de-prueba ñ"
+          ],
+          [
+            "rate",
+            0,
+            "otra"
+          ]
+        ],
+        "notes": "otra",
+        "rating": null,
+        "mine": null
+      },
+      {
+        "ops": [
+          [
+            "note",
+            "NOTA-SECRETA-de-prueba ñ"
+          ],
+          [
+            "rate",
+            0,
+            ""
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": 0,
+        "mine": {
+          "rating": 0,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            4,
+            "NOTA-SECRETA-de-prueba ñ"
+          ],
+          [
+            "note",
+            ""
+          ]
+        ],
+        "notes": "",
+        "rating": 4,
+        "mine": {
+          "rating": 4,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            2,
+            ""
+          ],
+          [
+            "note",
+            "NOTA-SECRETA-de-prueba ñ"
+          ]
+        ],
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "rating": 2,
+        "mine": {
+          "rating": 2,
+          "notes": ""
+        }
+      },
+      {
+        "ops": [
+          [
+            "rate",
+            9,
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ]
+        ],
+        "notes": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "rating": 5,
+        "mine": {
+          "rating": 5,
+          "notes": ""
+        }
+      }
+    ],
+    "merge": [
+      {
+        "name": "stored with a note",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000000,
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "RU5o+uhGASB782P2MmIORbLedccaqvWkiCq8tZLNh0UkLMiU0zqEwqc0zUiePbIt1uQ3SEwMARk9hXcq/3Dy2Q=="
+          }
+        },
+        "remote": null,
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000000000,
+        "rating": 3,
+        "mine": {
+          "rating": 3,
+          "notes": "",
+          "issuedAt": 1790000000001
+        }
+      },
+      {
+        "name": "stored with a fraction",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000000,
+          "rating": 4.5,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 4.5,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "74JZf7V24I6jHH6yXQws+0ZqsrmHQH7TELhkvrZRJwjoRvCpO20v1mowkf2esYdRcIxJN9XgGcOXXeItyWQbtw=="
+          }
+        },
+        "remote": null,
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000000000,
+        "rating": 4.5,
+        "mine": {
+          "rating": 4.5,
+          "notes": "",
+          "issuedAt": 1790000000001
+        }
+      },
+      {
+        "name": "old device, later",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000200,
+          "rating": 4,
+          "notes": "de antes",
+          "notesAt": 1790000000100,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 4,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000100,
+            "signature": "HhBH/qSDLXXkxFm3HEp4n9PJ6fyisrEkMm1JHo8QM6YD4tF9IGwS87vXPah7I3bSB1qc7KOHxEXBJH6T8jyHaQ=="
+          }
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000005000,
+          "rating": 2,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000005000,
+            "signature": "pGrs2X1ccg5E6182G74xywdHVwxYmrTsE/jdWf+eC/4aBHQpGIcvM5h+nJF1P5IKls2l50KOlDHO19bBRGFzPg=="
+          }
+        },
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000005000,
+        "rating": 2,
+        "mine": {
+          "rating": 2,
+          "notes": "",
+          "issuedAt": 1790000005001
+        }
+      },
+      {
+        "name": "old device, earlier, seen later",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000200,
+          "rating": 4,
+          "notes": "de antes",
+          "notesAt": 1790000000100,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 4,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000100,
+            "signature": "HhBH/qSDLXXkxFm3HEp4n9PJ6fyisrEkMm1JHo8QM6YD4tF9IGwS87vXPah7I3bSB1qc7KOHxEXBJH6T8jyHaQ=="
+          }
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000009000,
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "RU5o+uhGASB782P2MmIORbLedccaqvWkiCq8tZLNh0UkLMiU0zqEwqc0zUiePbIt1uQ3SEwMARk9hXcq/3Dy2Q=="
+          }
+        },
+        "notes": "de antes",
+        "notesAt": 1790000000100,
+        "rating": 3,
+        "mine": {
+          "rating": 4,
+          "notes": "",
+          "issuedAt": 1790000000100
+        }
+      },
+      {
+        "name": "record not here",
+        "local": null,
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000000,
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "RU5o+uhGASB782P2MmIORbLedccaqvWkiCq8tZLNh0UkLMiU0zqEwqc0zUiePbIt1uQ3SEwMARk9hXcq/3Dy2Q=="
+          }
+        },
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000000000,
+        "rating": 3,
+        "mine": {
+          "rating": 3,
+          "notes": "",
+          "issuedAt": 1790000000001
+        }
+      },
+      {
+        "name": "erased here before the update",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000200,
+          "rating": 4,
+          "notes": "",
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 4,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000100,
+            "signature": "HhBH/qSDLXXkxFm3HEp4n9PJ6fyisrEkMm1JHo8QM6YD4tF9IGwS87vXPah7I3bSB1qc7KOHxEXBJH6T8jyHaQ=="
+          }
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000000,
+          "rating": 3,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 3,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "RU5o+uhGASB782P2MmIORbLedccaqvWkiCq8tZLNh0UkLMiU0zqEwqc0zUiePbIt1uQ3SEwMARk9hXcq/3Dy2Q=="
+          }
+        },
+        "notes": "",
+        "notesAt": 1790000000100,
+        "rating": 4,
+        "mine": {
+          "rating": 4,
+          "notes": "",
+          "issuedAt": 1790000000100
+        }
+      },
+      {
+        "name": "erased here",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000000,
+          "notes": "",
+          "notesAt": 1790000000050
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000009000,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "notesAt": 1790000000000
+        },
+        "notes": "",
+        "notesAt": 1790000000050,
+        "rating": null,
+        "mine": null
+      },
+      {
+        "name": "newer note on a record seen before",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000009000,
+          "notes": "vieja",
+          "notesAt": 1790000000000
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "notesAt": 1790000000001
+        },
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000000001,
+        "rating": null,
+        "mine": null
+      },
+      {
+        "name": "waiting to be signed",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000000
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000300,
+          "rating": 1,
+          "notes": "NOTA-SECRETA-de-prueba ñ",
+          "notesAt": 1790000000200,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 1,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000200
+          }
+        },
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000000200,
+        "rating": 1,
+        "mine": {
+          "rating": 1,
+          "notes": "",
+          "issuedAt": 1790000000201
+        }
+      },
+      {
+        "name": "forged",
+        "local": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000200,
+          "rating": 4,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 4,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000100,
+            "signature": "HhBH/qSDLXXkxFm3HEp4n9PJ6fyisrEkMm1JHo8QM6YD4tF9IGwS87vXPah7I3bSB1qc7KOHxEXBJH6T8jyHaQ=="
+          }
+        },
+        "remote": {
+          "publickey": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "firstSeen": 1000,
+          "lastSeen": 1790000000001,
+          "rating": 5,
+          "myRating": {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 5,
+            "notes": "NOTA-SECRETA-de-prueba ñ",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"0Z1BJF3wCfw5qgvgiVrldE6ofL5LdJ5ecYjnUNxsJjU\",\"y\":\"KUZcZuEEhKczFJcZqCcJ91ut4nuCtRZ13zv6ajCgK3o\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000005000,
+            "signature": "pGrs2X1ccg5E6182G74xywdHVwxYmrTsE/jdWf+eC/4aBHQpGIcvM5h+nJF1P5IKls2l50KOlDHO19bBRGFzPg=="
+          }
+        },
+        "notes": "NOTA-SECRETA-de-prueba ñ",
+        "notesAt": 1790000005000,
+        "rating": 4,
+        "mine": {
+          "rating": 4,
+          "notes": "",
+          "issuedAt": 1790000000100
+        }
+      }
+    ],
+    "endorsements": [
+      {
+        "name": "with a note",
+        "envelope": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 2,
+          "notes": "NOTA-DE-OTRO-de-prueba ñ",
+          "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+          "issuedAt": 1790000000000,
+          "signature": "VpICzLzUcctL4+aDoqurnbertcq4pMqhVGoQLAkUBJZlQrvyiEl3OCSIrfuCBEDisai9aAxKOHdUleAMOZz16w=="
+        },
+        "merged": 1,
+        "kept": [
+          {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000
+          }
+        ],
+        "answered": []
+      },
+      {
+        "name": "with a note that is not text",
+        "envelope": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 2,
+          "notes": {
+            "text": "NOTA-DE-OTRO-de-prueba ñ"
+          },
+          "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+          "issuedAt": 1790000000000,
+          "signature": "sNNQKDQf+ffVyonRQITFOU4/7da4sVB7qtqKz+bSbsFGUT/iya2pLxdrOjJZ2mkhg+MaW8mT9SZAar2Zcu1cqA=="
+        },
+        "merged": 1,
+        "kept": [
+          {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000
+          }
+        ],
+        "answered": []
+      },
+      {
+        "name": "with a field nobody signed",
+        "envelope": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 2,
+          "notes": "",
+          "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+          "issuedAt": 1790000000000,
+          "signature": "Kv23P/fUIvmcIHMrl7LhyQx8a0b241ImWpekK5JUuChKVeaH3+md3IPmbhDNGmwicO4468Psg1H4zXPpxr3aog==",
+          "extra": "NOTA-DE-OTRO-de-prueba ñ"
+        },
+        "merged": 1,
+        "kept": [
+          {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "Kv23P/fUIvmcIHMrl7LhyQx8a0b241ImWpekK5JUuChKVeaH3+md3IPmbhDNGmwicO4468Psg1H4zXPpxr3aog=="
+          }
+        ],
+        "answered": [
+          {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "Kv23P/fUIvmcIHMrl7LhyQx8a0b241ImWpekK5JUuChKVeaH3+md3IPmbhDNGmwicO4468Psg1H4zXPpxr3aog=="
+          }
+        ]
+      },
+      {
+        "name": "without note",
+        "envelope": {
+          "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+          "rating": 2,
+          "notes": "",
+          "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+          "issuedAt": 1790000000000,
+          "signature": "lJi9fIJs2yxrq8aZUrhXkGE5EVgYib9TPlj/5D9qw3+NolTgVJJB3OsR7IM6148qrC/F6d/CVzNMCSS1uTvN/A=="
+        },
+        "merged": 1,
+        "kept": [
+          {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "lJi9fIJs2yxrq8aZUrhXkGE5EVgYib9TPlj/5D9qw3+NolTgVJJB3OsR7IM6148qrC/F6d/CVzNMCSS1uTvN/A=="
+          }
+        ],
+        "answered": [
+          {
+            "subject": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"dKb5vvK-t_buQfrztk5wVrgbCHDDQoASyupIcWAcBpg\",\"y\":\"gtjv4WpqlTJrG09tqkl6dc7Evvf0LVFdwAmj6yT27eQ\",\"crv\":\"P-256\"}",
+            "rating": 2,
+            "notes": "",
+            "ratedBy": "{\"key_ops\":[\"verify\"],\"ext\":true,\"kty\":\"EC\",\"x\":\"i6adK0eQjF-Jl8ddzMX3W3XVgmqW7XdxyOwqzc461dc\",\"y\":\"8C4XGvyo732c3J3ZyW7EJ2sGU3tzI-QP15Ee5KtDxgw\",\"crv\":\"P-256\"}",
+            "issuedAt": 1790000000000,
+            "signature": "lJi9fIJs2yxrq8aZUrhXkGE5EVgYib9TPlj/5D9qw3+NolTgVJJB3OsR7IM6148qrC/F6d/CVzNMCSS1uTvN/A=="
+          }
+        ]
+      }
+    ]
   }
 }

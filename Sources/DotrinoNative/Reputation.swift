@@ -73,15 +73,14 @@ public final class Reputation: @unchecked Sendable {
     private static func validChannel(_ c: String) -> Bool { channel.firstMatch(in: c, range: NSRange(c.startIndex..., in: c)) != nil }
 
     /// `rate`: my rating of `subject`, one signed attestation per axis (integers 0..5). The
-    /// `confianza` axis also goes to my local web of trust (the peer book).
+    /// `confianza` axis also goes to my local web of trust (the peer book), and only there go the
+    /// `notes`: they are private and the registry is public.
     public func rate(_ subject: String, _ indicators: [String: Int], notes: String? = nil) async throws {
         if let c = indicators["confianza"] { try peers.setRating(subject, Double(c), notes: notes ?? "") }
         for (ch, value) in indicators.sorted(by: { $0.key < $1.key }) {
             guard Self.validChannel(ch) else { throw ReputationError(description: "invalid channel \(ch)", code: "bad-channel") }
             guard (0...5).contains(value) else { throw ReputationError(description: "value must be an integer 0..5", code: "bad-value") }
-            var d: [String: JSON] = ["op": "rate", "subject": .string(subject), "channel": .string(ch), "value": .int(Int64(value)), "ts": .int(nowMs())]
-            if let notes { d["notes"] = .string(String(notes.prefix(280))) }
-            let body = try signed(d)
+            let body = try signed(["op": "rate", "subject": .string(subject), "channel": .string(ch), "value": .int(Int64(value)), "ts": .int(nowMs())])
             _ = lock.withLock { cache.removeValue(forKey: subject) }
             _ = try await http("PUT", "\(base)/ratings", body: body)
         }
@@ -112,7 +111,7 @@ public final class Reputation: @unchecked Sendable {
 
     /// `trustOf`: my direct trust in `pk`, 0..1, from my own rating; nil = no opinion.
     public func trustOf(_ pk: String) throws -> Double? {
-        guard let r = try peers.ratingsFor(pk).mine?["rating"] else { return nil }
+        guard let r = try peers.get(pk)?["myRating"]?["rating"] else { return nil }
         let v: Double
         switch r { case .int(let n): v = Double(n); case .double(let d): v = d; default: return nil }
         return min(1, max(0, v / 5))

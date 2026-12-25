@@ -506,7 +506,12 @@ public actor Friends {
                                      lastToken: c["lastToken"]?.string, notes: c["contactNotes"]?.string)
             let rating: Double? = { switch c["myRating"]?["rating"] { case .int(let n)?: return Double(n); case .double(let d)?: return d; default: return nil } }()
             if let r = rating, (try? peers.get(account))?["myRating"] == nil {
-                _ = try peers.setRating(account, r, notes: c["myRating"]?["notes"]?.string ?? "")
+                _ = try peers.setRating(account, r)
+            }
+            // La nota privada está en la ficha y no en la calificación. La que la cuenta ya tuviera no se pisa.
+            if let note = c["notes"]?.string, !note.isEmpty {
+                let kept = try peers.get(account)?["notes"]?.string ?? ""
+                if kept.isEmpty { _ = try peers.setPeerNotes(account, note) }
             }
             await hooks.onMoved?(old, account)
             _ = try peers.removeContact(old)

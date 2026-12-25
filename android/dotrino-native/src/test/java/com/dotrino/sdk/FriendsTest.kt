@@ -312,6 +312,8 @@ class FriendsTest {
         val moved = CopyOnWriteArrayList<Pair<String, String>>()
         ana.friends.onMoved = { from, to -> moved.add(from to to) }
         ana.peers.addContact(b1.pubkey, nickname = "Beto de antes")     // un amigo de antes de las cuentas
+        ana.peers.setRating(b1.pubkey, 4.0)
+        ana.peers.setPeerNotes(b1.pubkey, "nota de prueba")
         b1.peers.addContact(ana.pubkey, nickname = "Ana")
         // Cualquier mensaje que traiga su tarjeta lo mueve (el messenger lo hace en su saludo).
         val m = SealedSession.Message(b1.phone.token, b1.pubkey, buildJsonObject { put("type", "HELLO"); put("card", cardFor(owner, k1)) }, k1.encPub, false, null)
@@ -321,6 +323,11 @@ class FriendsTest {
         ana.friends.upgradeToAccount(r.who, m.payload)
         assertEquals(listOf(owner.publickey), ana.people().map(::key))
         assertEquals("Beto de antes", ana.people().single()["nickname"]!!.jsonPrimitive.content)
+        // Mi calificación y mi nota privada van con él, y la nota no entra en lo firmado.
+        assertEquals("nota de prueba", ana.people().single()["notes"]!!.jsonPrimitive.content)
+        val mine = ana.peers.ratingsFor(owner.publickey).first!!
+        assertEquals("4", mine["rating"].toString())
+        assertEquals("", mine["notes"]!!.jsonPrimitive.content)
         assertEquals(listOf(b1.pubkey to owner.publickey), moved.toList())
     }
 

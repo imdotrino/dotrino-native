@@ -1,5 +1,6 @@
 package com.dotrino.sdk
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -75,10 +76,23 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
 
     private val lock = Mutex()
 
+    /**
+     * The book, with no note left inside an envelope ([PrivateNotes]). If there was one (kept by an
+     * older version, or by another app of the phone not updated yet) the clean book is written back.
+     */
     private suspend fun read(): MutableMap<String, JsonObject> {
         val text = storage.load() ?: return linkedMapOf()
         val o = json.parseToJsonElement(text) as? JsonObject ?: return linkedMapOf()
-        return o.entries.mapNotNull { (k, v) -> (v as? JsonObject)?.let { k to it } }.toMap(linkedMapOf())
+        var cleaned = false
+        val peers = linkedMapOf<String, JsonObject>()
+        for ((k, v) in o) {
+            val rec = v as? JsonObject ?: continue
+            val clean = PrivateNotes.takeNotesOut(rec)
+            if (clean !== rec) cleaned = true
+            peers[k] = clean
+        }
+        if (cleaned) write(peers)
+        return peers
     }
 
     private suspend fun write(peers: Map<String, JsonObject>) = storage.save(JsonObject(peers).toString())
@@ -151,14 +165,19 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
     /** I blocked them (the record says `blocked: true`). */
     suspend fun isBlocked(publickey: String): Boolean = (get(publickey)?.get("blocked") as? JsonPrimitive)?.content == "true"
 
-    /** Every record, by key (for [PeerBookBackup]). */
-    suspend fun all(): Map<String, JsonObject> = lock.withLock { read() }
+    /** Every record, by key (for [PeerBookBackup]): what goes up to the vault goes signed again. */
+    suspend fun all(): Map<String, JsonObject> {
+        signPendingRatings()
+        return lock.withLock { read() }
+    }
 
     /**
      * Records from another device of the profile (the vault), MERGED with these like the identity
      * does (`mergePeerMaps`): the record changed LATER wins, also for being a contact or not; the
      * first and last seen and the change date keep the widest; a card missing here is taken; its
-     * endorsements are verified one by one ([mergeEndorsements]). Returns how many changed here.
+     * endorsements are verified one by one ([mergeEndorsements]). Between two private notes the last
+     * one WRITTEN stays, and an envelope that brings one is signed again without it ([PrivateNotes]).
+     * Returns how many changed here.
      */
     suspend fun mergeFrom(records: List<JsonObject>): Int {
         var n = 0
@@ -169,12 +188,13 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
                 val a = peers[pk]
                 val incomingEnd = (b["endorsements"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
                 if (incomingEnd.isNotEmpty()) endorsements += pk to incomingEnd
-                val base = b - "endorsements"
-                if (a == null) { peers[pk] = JsonObject(base); n++; continue }
+                val base = PrivateNotes.takeNotesOut(JsonObject(b - "endorsements"))
+                if (a == null) { peers[pk] = base; n++; continue }
                 val m = a.toMutableMap()
                 val newer = if (PeerBookBackup.stampOf(b) > PeerBookBackup.stampOf(a)) b else a
+                m.putAll(PrivateNotes.newerNote(a, base, newer === b))
                 if (newer === b) {
-                    for (k in listOf("nickname", "notes", "contactNotes", "encryptionPubkey", "rating", "blocked")) b[k]?.let { m[k] = it }
+                    for (k in listOf("nickname", "contactNotes", "encryptionPubkey", "rating", "blocked")) b[k]?.let { m[k] = it }
                 }
                 if ((newer["isContact"] as? JsonPrimitive)?.content == "true") m["isContact"] = JsonPrimitive(true) else m.remove("isContact")
                 val first = listOfNotNull(a.long("firstSeen"), b.long("firstSeen")).minOrNull()
@@ -184,13 +204,20 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
                 if (changedAt > 0) m["changedAt"] = JsonPrimitive(changedAt)
                 if (m["card"] == null && b["card"] is JsonObject) m["card"] = b["card"]!!
                 val mine = b["myRating"] as? JsonObject
-                if (mine != null && ((a["myRating"] as? JsonObject)?.long("issuedAt") ?: -1) < (mine.long("issuedAt") ?: 0)) m["myRating"] = mine
+                if (mine != null && ((a["myRating"] as? JsonObject)?.long("issuedAt") ?: -1) < (mine.long("issuedAt") ?: 0)) {
+                    // Without signature it is from a device of mine that could not sign it again yet: this one will.
+                    // The signature is checked with the note in (it covers it); only then the note is taken out.
+                    if (mine.str("signature").isNullOrEmpty() || signatureHolds(mine)) {
+                        m["myRating"] = if (PrivateNotes.hasNote(mine)) PrivateNotes.withoutNote(mine) else mine
+                    }
+                }
                 val rec = JsonObject(m)
                 if (rec != a) { peers[pk] = rec; n++ }
             }
         }
         // Others' ratings of that person: each one verified against its signer, never taken on trust.
         for ((pk, list) in endorsements) mergeEndorsements(pk, list)
+        signPendingRatings()
         return n
     }
 
@@ -265,28 +292,118 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
 
     // ---------- ratings (web of trust) ----------
 
-    /** `setRating`: my rating of someone, 0–5, SIGNED by the profile so others can verify it. */
+    /**
+     * `setRating`: my rating of someone, 0–5, SIGNED by the profile so others can verify it. The
+     * private note stays in my record and is NOT in what is signed ([PrivateNotes]):
+     *   · a 0 with a note and no rating before is ONLY a note: no 0 is signed. A 0 without note, or
+     *     over a rating that was there, is a real 0. To say it plainly: [setPeerNotes];
+     *   · an empty note does NOT erase the one there is. To erase it: `setPeerNotes(publickey, "")`.
+     */
     suspend fun setRating(publickey: String, rating: Double, notes: String = ""): JsonObject {
-        val r = rating.coerceIn(0.0, 5.0)
-        val safeNotes = notes.take(500)
-        val envelope = buildJsonObject {
-            put("subject", publickey); putNumber("rating", r); put("notes", safeNotes)
-            put("ratedBy", profile.publickey); put("issuedAt", System.currentTimeMillis())
+        val note = notes.take(PrivateNotes.MAX)
+        val noteOnly = rating.isNaN() || (rating <= 0 && note.isNotEmpty() && get(publickey)?.get("myRating") == null)
+        val patch = linkedMapOf<String, JsonElement>()
+        if (!noteOnly) {
+            val r = numberOf(rating.coerceIn(0.0, 5.0))
+            patch["myRating"] = signedRating(publickey, r, System.currentTimeMillis())
+            patch["rating"] = r
         }
-        val signature = profile.signData(envelope)
-        val myRating = JsonObject(envelope + ("signature" to JsonPrimitive(signature)))
-        return change { upsert(it, publickey, mapOf("myRating" to myRating, "rating" to numberOf(r), "notes" to JsonPrimitive(safeNotes))) }
+        return change { peers ->
+            // Dated only if it changes: an app giving back the note it read before does not make it new.
+            if (note.isNotEmpty() && note != peers[publickey]?.str("notes")) {
+                patch["notes"] = JsonPrimitive(note)
+                patch["notesAt"] = JsonPrimitive(System.currentTimeMillis())
+            }
+            upsert(peers, publickey, patch)
+        }
     }
 
-    /** `getRatingsForSubject`: what I can tell others about [subject]. */
+    /**
+     * `setPeerNotes`: MY PRIVATE NOTE about someone (`""` erases it). It does not rate and is not
+     * signed: it travels only with my contacts, to my vault and my devices. It is read in `notes`
+     * of the record ([get]).
+     */
+    suspend fun setPeerNotes(publickey: String, notes: String): JsonObject {
+        require(publickey.isNotEmpty()) { "publickey required" }
+        val now = JsonPrimitive(System.currentTimeMillis())
+        val note = JsonPrimitive(notes.take(PrivateNotes.MAX))
+        return change { upsert(it, publickey, mapOf("notes" to note, "notesAt" to now, "changedAt" to now)) }
+    }
+
+    /**
+     * `getRatingsForSubject`: WHAT IS ANSWERED TO SOMEBODY ELSE who asks about [subject]. Apps send
+     * it as is, so only what is signed and without note comes out. Mine, with my note: [get].
+     */
     suspend fun ratingsFor(subject: String): Pair<JsonObject?, List<JsonObject>> {
+        signPendingOrWarn(subject)
         val r = get(subject)
-        return (r?.get("myRating") as? JsonObject) to (r?.get("endorsements") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val endorsements = (r?.get("endorsements") as? JsonArray).orEmpty().mapNotNull { PrivateNotes.shareable(it as? JsonObject) }
+        return PrivateNotes.shareable(r?.get("myRating") as? JsonObject) to endorsements
+    }
+
+    /** My envelope about [subject], signed. The note is always empty in it. */
+    private suspend fun signedRating(subject: String, rating: JsonPrimitive, issuedAt: Long): JsonObject {
+        val envelope = buildJsonObject {
+            put("subject", subject); put("rating", rating); put("notes", "")
+            put("ratedBy", profile.publickey); put("issuedAt", issuedAt)
+        }
+        return JsonObject(envelope + ("signature" to JsonPrimitive(profile.signData(envelope))))
+    }
+
+    /** Does the signature of a rating hold? It covers the note it came with. */
+    private fun signatureHolds(env: JsonObject): Boolean {
+        val ratedBy = env.str("ratedBy") ?: return false
+        val signature = env.str("signature") ?: return false
+        val body = buildJsonObject {
+            put("subject", env["subject"] ?: JsonNull); put("rating", env["rating"] ?: JsonNull); put("notes", env.str("notes") ?: "")
+            put("ratedBy", ratedBy); put("issuedAt", env["issuedAt"] ?: JsonNull)
+        }
+        return Crypto.verify(ratedBy, body, signature)
+    }
+
+    /** My rating whose note was taken out, so it has no signature: it waits to be signed again. */
+    private fun pendingRating(rec: JsonObject?): JsonObject? =
+        (rec?.get("myRating") as? JsonObject)?.takeIf { it.str("signature").isNullOrEmpty() && numeric(it["rating"]) != null }
+
+    /**
+     * `signPendingRating`: SIGNS AGAIN WITHOUT NOTE the rating that had one. Its date is the original
+     * PLUS ONE MILLISECOND, not now: it replaces the one with the note (on my devices and at whoever
+     * has it, who keep the newest) and does not beat a later rating made on another device. The same
+     * for the record. A device that may not sign for the profile leaves it waiting: nobody gets it.
+     */
+    private suspend fun signPendingRating(publickey: String) {
+        if (!profile.canSign) return
+        val env = pendingRating(get(publickey)) ?: return
+        val signed = signedRating(publickey, numberOf(numeric(env["rating"])!!), (env.long("issuedAt") ?: 0) + 1)
+        lock.withLock {
+            // The record may have changed while signing.
+            val peers = read()
+            val rec = peers[publickey]
+            if (rec != null && rec["myRating"] == env) {
+                peers[publickey] = JsonObject(rec + mapOf("myRating" to signed, "changedAt" to JsonPrimitive(PeerBookBackup.stampOf(rec) + 1)))
+                write(peers)
+            }
+        }
+    }
+
+    /** One that cannot be signed now stays unsigned, so nobody gets it, and it is tried again the next time. */
+    private suspend fun signPendingOrWarn(publickey: String) {
+        try { signPendingRating(publickey) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            System.err.println("peers: could not sign a rating again without its note: ${e.message}")
+        }
+    }
+
+    /** All the ones waiting: before going up to the vault and after bringing records from another device. */
+    private suspend fun signPendingRatings() {
+        if (!profile.canSign) return
+        val waiting = lock.withLock { read() }.filterValues { pendingRating(it) != null }.keys
+        for (pk in waiting) signPendingOrWarn(pk)
     }
 
     /**
      * `mergeEndorsements`: ratings of [subject] that others signed. Each one is VERIFIED
-     * against its signer; the newest per signer stays; mine and malformed ones are dropped.
+     * against its signer; the newest per signer stays; mine and malformed ones are dropped. Once
+     * verified, somebody else's private note is not kept, nor anything the signature does not cover.
      */
     suspend fun mergeEndorsements(subject: String, endorsements: List<JsonObject>): Int = change { peers ->
         val existing = peers[subject] ?: buildJsonObject { put("publickey", subject); put("firstSeen", System.currentTimeMillis()) }
@@ -297,18 +414,13 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
             if (env.str("subject") != subject) continue
             val ratedBy = env.str("ratedBy")?.takeIf { it.isNotEmpty() } ?: continue
             if (ratedBy == profile.publickey) continue
-            val signature = env.str("signature") ?: continue
-            val rating = (env["rating"] as? JsonPrimitive)?.doubleOrNull ?: continue
+            val rating = numeric(env["rating"]) ?: continue
             if (rating < 0 || rating > 5) continue
             val issuedAt = env.long("issuedAt") ?: 0
             val prev = byRater[ratedBy]
             if (prev != null && (prev.long("issuedAt") ?: 0) >= issuedAt) continue
-            val body = buildJsonObject {
-                put("subject", subject); put("rating", env["rating"]!!); put("notes", env.str("notes") ?: "")
-                put("ratedBy", ratedBy); put("issuedAt", env["issuedAt"] ?: JsonNull)
-            }
-            if (!Crypto.verify(ratedBy, body, signature)) continue
-            byRater[ratedBy] = env
+            if (!signatureHolds(env)) continue
+            byRater[ratedBy] = PrivateNotes.withoutNote(env)
             merged++
         }
         val all = byRater.values.sortedByDescending { it.long("issuedAt") ?: 0 }.take(MAX_ENDORSEMENTS)
@@ -338,5 +450,6 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
 
     /** A whole number stays whole (`5`, not `5.0`): the canonical text is what gets signed. */
     private fun numberOf(d: Double): JsonPrimitive = if (d == Math.floor(d) && !d.isInfinite()) JsonPrimitive(d.toLong()) else JsonPrimitive(d)
-    private fun kotlinx.serialization.json.JsonObjectBuilder.putNumber(k: String, d: Double) { put(k, numberOf(d)) }
+    /** A JSON number; a number written as text is not one. */
+    private fun numeric(e: JsonElement?): Double? = (e as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
 }

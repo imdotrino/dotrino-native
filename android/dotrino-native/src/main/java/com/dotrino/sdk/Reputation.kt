@@ -86,7 +86,8 @@ class Reputation(
 
     /**
      * `rate`: my rating of [subject], one signed attestation per axis (`{ confianza: 5, afinidad: 3 }`,
-     * integers 0..5). The `confianza` axis also goes to my local web of trust (the peer book).
+     * integers 0..5). The `confianza` axis also goes to my local web of trust (the peer book), and
+     * only there go the [notes]: they are private and the registry is public.
      */
     suspend fun rate(subject: String, indicators: Map<String, Int>, notes: String? = null) {
         require(subject.isNotEmpty()) { "subject required" }
@@ -96,7 +97,7 @@ class Reputation(
             if (value !in 0..5) throw ReputationError("value must be an integer 0..5", "bad-value")
             val body = signed(buildJsonObject {
                 put("op", "rate"); put("subject", subject); put("channel", channel); put("value", value)
-                put("ts", System.currentTimeMillis()); if (notes != null) put("notes", notes.take(280))
+                put("ts", System.currentTimeMillis())
             })
             cache.remove(subject)
             http(Request.Builder().url("$base/ratings").put(body.toString().toRequestBody("application/json".toMediaType())).build())
@@ -124,7 +125,7 @@ class Reputation(
 
     /** `trustOf`: my direct trust in [pk], 0..1, from my own rating in the peer book; null = no opinion. */
     suspend fun trustOf(pk: String): Double? =
-        (peers.ratingsFor(pk).first?.get("rating") as? JsonPrimitive)?.doubleOrNull?.let { (it / 5).coerceIn(0.0, 1.0) }
+        ((peers.get(pk)?.get("myRating") as? JsonObject)?.get("rating") as? JsonPrimitive)?.doubleOrNull?.let { (it / 5).coerceIn(0.0, 1.0) }
 
     /** `myIndicatorsFor`: what I rated [subject], merged across axes (the registry keeps one per axis). */
     suspend fun myIndicatorsFor(subject: String): Map<String, Double> {

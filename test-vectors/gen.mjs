@@ -3,12 +3,23 @@
 // cambia un formato, regenerar esto hace que las pruebas nativas lo digan.
 //
 //   node test-vectors/gen.mjs   (desde la raíz del repo)
-import { writeFileSync } from 'node:fs'
+//   node test-vectors/gen.mjs peers privateNotes   solo esas secciones; las demás se quedan como están
+//   --repos <dir>      dónde están los repos hermanos (por defecto, junto a este)
+//   --identity <dir>   la identidad, si no es <repos>/dotrino-identity (una copia de trabajo)
+import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { privateNotes } from './private-notes.mjs'
+
+// Con llaves inventadas y en memoria: nunca contra la identidad de verdad de esta máquina.
+process.env.DOTRINO_IDENTITY_SOCKET = '/nonexistent'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const id = join(here, '../../dotrino-identity/vault')
+const { values: opts, positionals: sections } = parseArgs({ allowPositionals: true, options: { repos: { type: 'string' }, identity: { type: 'string' } } })
+const repos = resolve(opts.repos ?? join(here, '../..'))
+const identityRepo = resolve(opts.identity ?? join(repos, 'dotrino-identity'))
+const id = join(identityRepo, 'vault')
 const { canonicalStringify } = await import(join(id, 'core.js'))
 const { signWithDevice, makeDeviceKey, makeDeviceEncKey, signDelegationWith, pubkeyId, keyLabel } = await import(join(id, 'capabilities.js'))
 const { makeContentKey, wrapForMember, encryptWithCek } = await import(join(id, 'content.js'))
@@ -46,7 +57,7 @@ const cert = await signDelegationWith(master.privateKey, masterPub, {
 // 5) Perfil: una identidad del pilar (la de Node, el mismo core que el navegador) le escribe
 //    al «teléfono» con `encrypt` (sobre v2): la prueba nativa lo abre con `Profile.decrypt`.
 //    Lo contrario (el teléfono sella y el navegador abre) lo prueba e2e-broadcast.mjs.
-const { Identity } = await import(join(here, '../../dotrino-identity/src/node.js'))
+const { Identity } = await import(join(identityRepo, 'src/node.js'))
 const { mkdtempSync } = await import('node:fs')
 const { tmpdir } = await import('node:os')
 const sender = await Identity.connect({ dir: mkdtempSync(join(tmpdir(), 'vec-id-')) })
@@ -57,7 +68,7 @@ const senderEncPub = await sender.getEncryptionPubkey()
 
 // 5b) Mensaje SELLADO de una app (el messenger): `identitySealing` del pilar del transporte,
 //     `{ app, sealed, from }`. El teléfono lo abre con `IdentitySealing.open`.
-const { identitySealing } = await import(join(here, '../../dotrino-proxy-client/src/sealing.js'))
+const { identitySealing } = await import(join(repos, 'dotrino-proxy-client/src/sealing.js'))
 const sealedMsg = { type: 'DM', text: 'hola ñandú ✓', ts: 1790000000000, mid: 'm-1' }
 const appSealed = await identitySealing(sender, { app: 'messenger' }).seal(sealedMsg, phoneEnc.encPublickey)
 
@@ -65,7 +76,7 @@ const appSealed = await identitySealing(sender, { app: 'messenger' }).seal(seale
 //      binario (la CEK sellada con `identitySealing`, el paquete cifrado como bytes) y metido en
 //      la trama binaria del proxio, tal cual lo arma el pilar. El teléfono lo desempaqueta y lo
 //      abre; los bytes le llegan como base64 dentro del JSON.
-const pcSrc = join(here, '../../dotrino-proxy-client/src')
+const pcSrc = join(repos, 'dotrino-proxy-client/src')
 const { pack, encodeFrame } = await import(join(pcSrc, 'binpack.js'))
 const { setSealingPrimitives, makeMessageKey, encryptBytes, BIN_SEALED } = await import(join(pcSrc, 'sealing.js'))
 setSealingPrimitives(await import(join(id, 'content.js')))
@@ -86,7 +97,8 @@ const binSealed = {
 }
 
 // 5c) Libro de contactos: una TARJETA de perfil firmada por su master y una CALIFICACIÓN
-//     firmada por una identidad. El teléfono las verifica (PeerBook).
+//     firmada por una identidad. El teléfono las verifica (PeerBook). Se califica CON nota: la
+//     firma no la lleva.
 const { makeProfileCard } = await import(join(id, 'acta.js'))
 const cardMaster = await makeDeviceKey()
 const cardDev = await makeDeviceKey(); const cardDevEnc = await makeDeviceEncKey()
@@ -111,8 +123,8 @@ const repActa = await sealActa({ acta: genesisActa({ pub: repSign.publickey, enc
 // 5e) Almacén: la HUELLA de un hilo y el PLAN de conciliación, tal cual los calculan el
 //     navegador y la bóveda (`@dotrino/store/core` + `vault-sync.js`). Si el teléfono no da
 //     byte por byte la misma huella, la sincronización se repite para siempre en silencio.
-const storeCore = await import(join(here, '../../dotrino-store/store/core.js'))
-const { planThread } = await import(join(here, '../../dotrino-store/src/vault-sync.js'))
+const storeCore = await import(join(repos, 'dotrino-store/store/core.js'))
+const { planThread } = await import(join(repos, 'dotrino-store/src/vault-sync.js'))
 const digestCases = [
   [{ id: 'b', ts: 2 }, { id: 'a', ts: 1 }, { id: 'ñ', ts: 1790000000000 }, { id: 'Z', ts: 0 }, { id: '10', ts: 3 }],
   [{ id: 'solo', ts: 5, text: 'lo demás no cuenta' }],
@@ -142,7 +154,7 @@ for (const [pub, cap, extra] of [['P1', 'sign'], ['P1', 'future-cap'], ['P2', 's
 }
 
 // 7) Emisión de lobby: el enlace (`key.secret.x.y`) y el nombre del canal.
-const lobby = join(here, '../../dotrino-lobby/src')
+const lobby = join(repos, 'dotrino-lobby/src')
 const { encodeBroadcastRef } = await import(join(lobby, 'broadcast.js'))
 const { broadcastChannel } = await import(join(lobby, 'protocol.js'))
 const hostPub = dev.publickey
@@ -311,7 +323,7 @@ const parts = {
   textMsg: partsTextMsg,
 }
 
-writeFileSync(join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json'), JSON.stringify({
+const all = {
   profile: { encPrivateJwk: phoneEnc.encPrivateJwk, encPub: phoneEnc.encPublickey, encKeyId: (await pubkeyId(phoneEnc.encPublickey)).slice(0, 16), senderEncPub, envelope: profileEnvelope, plain: profilePlain },
   appSealed: { app: 'messenger', envelope: appSealed, msg: sealedMsg, senderEncPub },
   binSealed,
@@ -330,5 +342,13 @@ writeFileSync(join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json'), 
   lan,
   lanWire,
   parts,
-}, null, 2))
-console.log('vectors.json written')
+  privateNotes: await privateNotes(id),
+}
+const file = join(here, '../Tests/DotrinoNativeTests/Resources/vectors.json')
+const unknown = sections.filter((s) => !(s in all))
+if (unknown.length) throw new Error(`no such section: ${unknown.join(', ')} (there are: ${Object.keys(all).join(', ')})`)
+const out = sections.length
+  ? { ...JSON.parse(readFileSync(file, 'utf8')), ...Object.fromEntries(sections.map((s) => [s, all[s]])) }
+  : all
+writeFileSync(file, JSON.stringify(out, null, 2))
+console.log(`vectors.json written${sections.length ? ': ' + sections.join(', ') : ''}`)

@@ -282,6 +282,8 @@ final class FriendsTests: XCTestCase {
         let net = Net(), owner = SoftKeys(), k1 = SoftKeys()
         let ana = await Person(net, "Ana"), b1 = await Person(net, "Beto", keys: k1, acta: acta(try cardFor(owner, k1)))
         _ = try ana.peers.addContact(b1.pubkey, nickname: "Beto de antes")
+        try ana.peers.setRating(b1.pubkey, 4)
+        try ana.peers.setPeerNotes(b1.pubkey, "nota de prueba")
         _ = try b1.peers.addContact(ana.pubkey, nickname: "Ana")
         let moved = Moved()
         var h = Friends.Hooks()
@@ -293,6 +295,11 @@ final class FriendsTests: XCTestCase {
         XCTAssertEqual(moved.pair?.1, owner.publickey)
         let rec = try XCTUnwrap(try ana.peers.get(owner.publickey))
         XCTAssertEqual(rec["nickname"]?.string, "Beto de antes")
+        // Mi calificación y mi nota privada van con él, y la nota no entra en lo firmado.
+        XCTAssertEqual(rec["notes"]?.string, "nota de prueba")
+        let mine = try XCTUnwrap(try ana.peers.ratingsFor(owner.publickey).mine)
+        XCTAssertEqual(mine["rating"], .int(4))
+        XCTAssertEqual(mine["notes"], .string(""))
     }
 
     final class Moved: @unchecked Sendable {

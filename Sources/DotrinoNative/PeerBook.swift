@@ -65,9 +65,23 @@ public final class PeerBook: @unchecked Sendable {
         return Crypto.verify(publickey: sealedBy, data: .object(o), signature: sig)
     }
 
+    /// The book, with no note left inside an envelope (`PrivateNotes`). If there was one (kept by an
+    /// older version, or by another app of the phone not updated yet) the clean book is written back.
     private func read() throws -> [String: JSON] {
         guard let text = try storage.load(), let o = try JSON.parse(text).object else { return [:] }
-        return o.filter { $0.value.object != nil }
+        var peers: [String: JSON] = [:]
+        var cleaned = false
+        for (k, v) in o {
+            guard let rec = v.object else { continue }
+            if let clean = PrivateNotes.takingNotesOut(rec) {
+                peers[k] = .object(clean)
+                cleaned = true
+            } else {
+                peers[k] = v
+            }
+        }
+        if cleaned { try write(peers) }
+        return peers
     }
 
     private func write(_ peers: [String: JSON]) throws { try storage.save(JSON.object(peers).text) }
@@ -150,13 +164,17 @@ public final class PeerBook: @unchecked Sendable {
         }
     }
 
-    /// Every record, by key (for `PeerBookBackup`).
-    public func all() throws -> [String: JSON] { try lock.withLock { try read() } }
+    /// Every record, by key (for `PeerBookBackup`): what goes up to the vault goes signed again.
+    public func all() throws -> [String: JSON] {
+        try signPendingRatings()
+        return try lock.withLock { try read() }
+    }
 
     /// Records from another device of the profile (the vault), MERGED like the identity does:
     /// the record changed LATER wins, also for being a contact; first/last seen and the change
-    /// date keep the widest; a missing card is taken; endorsements are verified one by one. Same
-    /// as `PeerBook.mergeFrom` in Kotlin. Returns how many changed here.
+    /// date keep the widest; a missing card is taken; endorsements are verified one by one. Between
+    /// two private notes the last one WRITTEN stays, and an envelope that brings one is signed again
+    /// without it (`PrivateNotes`). Same as `PeerBook.mergeFrom` in Kotlin. Returns how many changed here.
     public func mergeFrom(_ records: [JSON]) throws -> Int {
         var n = 0
         var endorsements: [(String, [JSON])] = []
@@ -165,11 +183,13 @@ public final class PeerBook: @unchecked Sendable {
                 guard let bo = b.object, let pk = bo["publickey"]?.string else { continue }
                 let incoming = bo["endorsements"]?.array ?? []
                 if !incoming.isEmpty { endorsements.append((pk, incoming)) }
-                var base = bo; base["endorsements"] = nil
+                var rest = bo; rest["endorsements"] = nil
+                let base = PrivateNotes.takeNotesOut(rest)
                 guard let a = peers[pk]?.object else { peers[pk] = .object(base); n += 1; continue }
                 var m = a
                 let bNewer = PeerBookBackup.stampOf(b) > PeerBookBackup.stampOf(.object(a))
-                if bNewer { for k in ["nickname", "notes", "contactNotes", "encryptionPubkey", "rating", "blocked"] { if let v = bo[k] { m[k] = v } } }
+                for (k, v) in PrivateNotes.newerNote(a, base, bIsNewer: bNewer) { m[k] = v }
+                if bNewer { for k in ["nickname", "contactNotes", "encryptionPubkey", "rating", "blocked"] { if let v = bo[k] { m[k] = v } } }
                 let newer = bNewer ? bo : a
                 if newer["isContact"]?.bool == true { m["isContact"] = true } else { m["isContact"] = nil }
                 if let f = [a["firstSeen"]?.int, bo["firstSeen"]?.int].compactMap({ $0 }).min() { m["firstSeen"] = .int(f) }
@@ -177,12 +197,19 @@ public final class PeerBook: @unchecked Sendable {
                 let changedAt = max(a["changedAt"]?.int ?? 0, bo["changedAt"]?.int ?? 0)
                 if changedAt > 0 { m["changedAt"] = .int(changedAt) }
                 if m["card"] == nil, let c = bo["card"], c.object != nil { m["card"] = c }
-                if let mine = bo["myRating"], mine.object != nil, (a["myRating"]?["issuedAt"]?.int ?? -1) < (mine["issuedAt"]?.int ?? 0) { m["myRating"] = mine }
+                if let mine = bo["myRating"], mine.object != nil, (a["myRating"]?["issuedAt"]?.int ?? -1) < (mine["issuedAt"]?.int ?? 0) {
+                    // Without signature it is from a device of mine that could not sign it again yet: this one will.
+                    // The signature is checked with the note in (it covers it); only then the note is taken out.
+                    if (mine["signature"]?.string ?? "").isEmpty || Self.signatureHolds(mine) {
+                        m["myRating"] = PrivateNotes.hasNote(mine) ? PrivateNotes.withoutNote(mine) : mine
+                    }
+                }
                 if JSON.object(m) != JSON.object(a) { peers[pk] = .object(m); n += 1 }
             }
         }
         // Others' ratings: each one verified against its signer, never taken on trust.
         for (pk, list) in endorsements { _ = try mergeEndorsements(pk, list) }
+        try signPendingRatings()
         return n
     }
 
@@ -260,27 +287,119 @@ public final class PeerBook: @unchecked Sendable {
 
     private static func number(_ d: Double) -> JSON { d.rounded() == d ? .int(Int64(d)) : .double(d) }
 
-    /// `setRating`: my rating of someone, 0–5, SIGNED by the profile so others can verify it.
+    /// `setRating`: my rating of someone, 0–5, SIGNED by the profile so others can verify it. The
+    /// private note stays in my record and is NOT in what is signed (`PrivateNotes`):
+    ///   · a 0 with a note and no rating before is ONLY a note: no 0 is signed. A 0 without note, or
+    ///     over a rating that was there, is a real 0. To say it plainly: `setPeerNotes`;
+    ///   · an empty note does NOT erase the one there is. To erase it: `setPeerNotes(publickey, "")`.
     @discardableResult
     public func setRating(_ publickey: String, _ rating: Double, notes: String = "") throws -> JSON {
-        let r = min(5, max(0, rating))
-        let safeNotes = String(notes.prefix(500))
-        let envelope: [String: JSON] = ["subject": .string(publickey), "rating": Self.number(r), "notes": .string(safeNotes),
-                                        "ratedBy": .string(profile.publickey), "issuedAt": .int(nowMs())]
-        var myRating = envelope
-        myRating["signature"] = .string(try profile.signData(.object(envelope)))
-        return try change { upsert(&$0, publickey, ["myRating": .object(myRating), "rating": Self.number(r), "notes": .string(safeNotes)]) }
+        let note = PrivateNotes.clip(notes)
+        var noteOnly = rating.isNaN
+        if rating <= 0, !note.isEmpty {
+            let before = try get(publickey)?["myRating"]
+            noteOnly = before == nil
+        }
+        var rated: [String: JSON] = [:]
+        if !noteOnly {
+            let r = Self.number(min(5, max(0, rating)))
+            rated["myRating"] = try signedRating(publickey, r, issuedAt: nowMs())
+            rated["rating"] = r
+        }
+        return try change { peers in
+            var patch = rated
+            // Dated only if it changes: an app giving back the note it read before does not make it new.
+            if !note.isEmpty, note != peers[publickey]?["notes"]?.string {
+                patch["notes"] = .string(note)
+                patch["notesAt"] = .int(nowMs())
+            }
+            return upsert(&peers, publickey, patch)
+        }
     }
 
-    /// `getRatingsForSubject`: what I can tell others about `subject`.
+    /// `setPeerNotes`: MY PRIVATE NOTE about someone (`""` erases it). It does not rate and is not
+    /// signed: it travels only with my contacts, to my vault and my devices. It is read in `notes`
+    /// of the record (`get`).
+    @discardableResult
+    public func setPeerNotes(_ publickey: String, _ notes: String) throws -> JSON {
+        precondition(!publickey.isEmpty, "publickey required")
+        let now = JSON.int(nowMs())
+        let patch: [String: JSON] = ["notes": .string(PrivateNotes.clip(notes)), "notesAt": now, "changedAt": now]
+        return try change { upsert(&$0, publickey, patch) }
+    }
+
+    /// `getRatingsForSubject`: WHAT IS ANSWERED TO SOMEBODY ELSE who asks about `subject`. Apps send
+    /// it as is, so only what is signed and without note comes out. Mine, with my note: `get`.
     public func ratingsFor(_ subject: String) throws -> (mine: JSON?, endorsements: [JSON]) {
+        signPendingOrWarn(subject)
         let r = try get(subject)
-        let mine = r?["myRating"]?.objectValue
-        return (mine, (r?["endorsements"]?.array ?? []).filter { $0.object != nil })
+        let endorsements: [JSON] = (r?["endorsements"]?.array ?? []).compactMap { PrivateNotes.shareable($0) }
+        return (PrivateNotes.shareable(r?["myRating"]), endorsements)
+    }
+
+    /// My envelope about `subject`, signed. The note is always empty in it.
+    private func signedRating(_ subject: String, _ rating: JSON, issuedAt: Int64) throws -> JSON {
+        var envelope: [String: JSON] = ["subject": .string(subject), "rating": rating, "notes": .string(""),
+                                        "ratedBy": .string(profile.publickey), "issuedAt": .int(issuedAt)]
+        let signature = try profile.signData(.object(envelope))
+        envelope["signature"] = .string(signature)
+        return .object(envelope)
+    }
+
+    /// Does the signature of a rating hold? It covers the note it came with.
+    private static func signatureHolds(_ env: JSON) -> Bool {
+        guard let ratedBy = env["ratedBy"]?.string, let signature = env["signature"]?.string else { return false }
+        let body: [String: JSON] = ["subject": env["subject"] ?? .null, "rating": env["rating"] ?? .null,
+                                    "notes": .string(env["notes"]?.string ?? ""),
+                                    "ratedBy": .string(ratedBy), "issuedAt": env["issuedAt"] ?? .null]
+        return Crypto.verify(publickey: ratedBy, data: .object(body), signature: signature)
+    }
+
+    /// My rating whose note was taken out, so it has no signature: it waits to be signed again.
+    private static func pendingRating(_ rec: JSON?) -> (envelope: JSON, rating: JSON)? {
+        guard let env = rec?["myRating"], env.object != nil, (env["signature"]?.string ?? "").isEmpty,
+              let rating = env["rating"] else { return nil }
+        switch rating {
+        case .int, .double: return (envelope: env, rating: rating)
+        default: return nil
+        }
+    }
+
+    /// `signPendingRating`: SIGNS AGAIN WITHOUT NOTE the rating that had one. Its date is the original
+    /// PLUS ONE MILLISECOND, not now: it replaces the one with the note (on my devices and at whoever
+    /// has it, who keep the newest) and does not beat a later rating made on another device. The same
+    /// for the record. A device that may not sign for the profile leaves it waiting: nobody gets it.
+    private func signPendingRating(_ publickey: String) throws {
+        guard profile.canSign else { return }
+        let before = try get(publickey)
+        guard let pending = Self.pendingRating(before) else { return }
+        let signed = try signedRating(publickey, pending.rating, issuedAt: (pending.envelope["issuedAt"]?.int ?? 0) + 1)
+        try lock.withLock {
+            // The record may have changed while signing.
+            var peers = try read()
+            guard var rec = peers[publickey]?.object, rec["myRating"] == pending.envelope else { return }
+            rec["changedAt"] = .int(PeerBookBackup.stampOf(.object(rec)) + 1)
+            rec["myRating"] = signed
+            peers[publickey] = .object(rec)
+            try write(peers)
+        }
+    }
+
+    /// One that cannot be signed now stays unsigned, so nobody gets it, and it is tried again the next time.
+    private func signPendingOrWarn(_ publickey: String) {
+        do { try signPendingRating(publickey) } catch { print("peers: could not sign a rating again without its note: \(error)") }
+    }
+
+    /// All the ones waiting: before going up to the vault and after bringing records from another device.
+    private func signPendingRatings() throws {
+        guard profile.canSign else { return }
+        let peers = try lock.withLock { try read() }
+        for (pk, rec) in peers where Self.pendingRating(rec) != nil { signPendingOrWarn(pk) }
     }
 
     /// `mergeEndorsements`: ratings of `subject` that others signed. Each one is VERIFIED; the
-    /// newest per signer stays; mine and malformed ones are dropped.
+    /// newest per signer stays; mine and malformed ones are dropped. Once verified, somebody else's
+    /// private note is not kept, nor anything the signature does not cover.
     @discardableResult
     public func mergeEndorsements(_ subject: String, _ endorsements: [JSON]) throws -> Int {
         try change { peers in
@@ -291,17 +410,15 @@ public final class PeerBook: @unchecked Sendable {
             var merged = 0
             for env in endorsements {
                 guard env["subject"]?.string == subject, let ratedBy = env["ratedBy"]?.string, !ratedBy.isEmpty,
-                      ratedBy != profile.publickey, let signature = env["signature"]?.string, let rating = env["rating"] else { continue }
+                      ratedBy != profile.publickey, let rating = env["rating"] else { continue }
                 let value: Double
                 switch rating { case .int(let n): value = Double(n); case .double(let d): value = d; default: continue }
                 guard value >= 0, value <= 5 else { continue }
                 let issuedAt = env["issuedAt"]?.int ?? 0
                 if let prev = byRater[ratedBy], (prev["issuedAt"]?.int ?? 0) >= issuedAt { continue }
-                let body: JSON = ["subject": .string(subject), "rating": rating, "notes": .string(env["notes"]?.string ?? ""),
-                                  "ratedBy": .string(ratedBy), "issuedAt": env["issuedAt"] ?? .null]
-                guard Crypto.verify(publickey: ratedBy, data: body, signature: signature) else { continue }
+                guard Self.signatureHolds(env) else { continue }
                 if byRater[ratedBy] == nil { order.append(ratedBy) }
-                byRater[ratedBy] = env
+                byRater[ratedBy] = PrivateNotes.withoutNote(env)
                 merged += 1
             }
             let all = order.compactMap { byRater[$0] }.sorted { ($0["issuedAt"]?.int ?? 0) > ($1["issuedAt"]?.int ?? 0) }.prefix(Self.maxEndorsements)

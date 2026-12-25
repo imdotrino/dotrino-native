@@ -528,7 +528,11 @@ class Friends(
             peers.addContact(account, nickname = str(c, "nickname"), encryptionPubkey = str(c, "encryptionPubkey"),
                 lastToken = str(c, "lastToken"), notes = str(c, "contactNotes"))
             ((c["myRating"] as? JsonObject)?.get("rating") as? JsonPrimitive)?.content?.toDoubleOrNull()?.let { r ->
-                if (peers.get(account)?.get("myRating") == null) peers.setRating(account, r, str(c["myRating"] as? JsonObject, "notes") ?: "")
+                if (peers.get(account)?.get("myRating") == null) peers.setRating(account, r)
+            }
+            // La nota privada está en la ficha y no en la calificación. La que la cuenta ya tuviera no se pisa.
+            str(c, "notes")?.takeIf { it.isNotEmpty() }?.let { note ->
+                if (str(peers.get(account), "notes").isNullOrEmpty()) peers.setPeerNotes(account, note)
             }
             onMoved(old, account)
             peers.removeContact(old)
