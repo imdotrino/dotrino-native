@@ -290,6 +290,23 @@ class PeerBook(private val storage: Storage, private val profile: Profile) {
         return out.distinct()
     }
 
+    /**
+     * Whose encryption key is [encPub]: a contact first, else anyone in the book (someone blocked). Same
+     * rule as [encPubsOf], in ONE read: a ring asks it on a phone just woken, where each read is a
+     * round trip to the identity app.
+     */
+    suspend fun sealedBy(encPub: String): JsonObject? = lock.withLock {
+        val peers = read().values
+        fun cardOf(pk: String) = (peers.firstOrNull { it.str("publickey") == pk }?.get("card") as? JsonObject
+            ?: peers.mapNotNull { it["card"] as? JsonObject }.firstOrNull { Delegation.samePubkey(it.str("profileId"), pk) })
+            ?.takeIf { ownCard(it) && Delegation.samePubkey(it.str("profileId"), pk) }
+        val theirs = peers.filter { p ->
+            Delegation.samePubkey(p.str("encryptionPubkey"), encPub) ||
+                (cardOf(p.str("publickey") ?: return@filter false)?.get("keys") as? JsonArray).orEmpty().any { Delegation.samePubkey((it as? JsonObject)?.str("encPub"), encPub) }
+        }
+        theirs.firstOrNull { (it["isContact"] as? JsonPrimitive)?.content == "true" } ?: theirs.firstOrNull()
+    }
+
     // ---------- ratings (web of trust) ----------
 
     /**

@@ -125,6 +125,20 @@ class Friends(
 
         /** `sanitizeNickname` de la PWA: sin espacios en los bordes ni los caracteres que lo hacen ambiguo. */
         fun sanitizeNickname(s: String?): String = (s ?: "").trim().replace(Regex("[<>\"'`]"), "").take(40)
+
+        /** [ownDevices] de un acta cualquiera: un timbre lo pregunta sin ninguna sesión abierta ([RingMark]). */
+        fun ownDevicesOf(acta: JsonObject?, me: String): List<OwnDevice> {
+            fun s(o: JsonObject, k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val members = (acta?.get("members") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            val masters = members.filter { s(it, "cn") == "vault" }.mapNotNull { s(it, "vault") }
+            return members.mapNotNull { m ->
+                val pub = s(m, "pub") ?: return@mapNotNull null
+                val enc = s(m, "encPub")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                if (s(m, "cn") != null) return@mapNotNull null
+                if (Delegation.samePubkey(pub, me) || masters.any { Delegation.samePubkey(it, pub) }) return@mapNotNull null
+                OwnDevice(pub, s(m, "label")?.takeIf { it.isNotEmpty() }, enc)
+            }
+        }
     }
 
     /** Una solicitud: entrante (alguien quiere añadirme) o saliente (esperando a que acepte). */
@@ -396,17 +410,7 @@ class Friends(
      * bóveda (la nombra su llave de comunicación, `cn: "vault"`, en el campo `vault`): esa solo sella.
      * Igual que `ownDevices` de `@dotrino/profile/friends` ≥ 0.22.2.
      */
-    suspend fun ownDevices(): List<OwnDevice> {
-        val members = ((newerActa ?: ownActa())?.get("members") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-        val masters = members.filter { str(it, "cn") == "vault" }.mapNotNull { str(it, "vault") }
-        return members.mapNotNull { m ->
-            val pub = str(m, "pub") ?: return@mapNotNull null
-            val enc = str(m, "encPub")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-            if (str(m, "cn") != null) return@mapNotNull null
-            if (sameKey(pub, profile.publickey) || masters.any { sameKey(it, pub) }) return@mapNotNull null
-            OwnDevice(pub, str(m, "label")?.takeIf { it.isNotEmpty() }, enc)
-        }
-    }
+    suspend fun ownDevices(): List<OwnDevice> = ownDevicesOf(newerActa ?: ownActa(), profile.publickey)
 
     /**
      * THE RECORD GOES STALE (2026-12-11): a device paired after this app started is not in the one it

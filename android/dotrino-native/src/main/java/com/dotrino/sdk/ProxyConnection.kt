@@ -96,6 +96,12 @@ class ProxyConnection(
             OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
         }
         private val json = Json { ignoreUnknownKeys = true }
+
+        /** `queued_at`, in ms. The proxy writes it as an ISO date; read as a number it was always null. */
+        internal fun queuedAtOf(o: JsonObject): Long? {
+            val t = (o["queued_at"] as? JsonPrimitive)?.content ?: return null
+            return t.toLongOrNull() ?: runCatching { java.time.Instant.parse(t).toEpochMilli() }.getOrNull()
+        }
     }
 
     /** A directed message: who sent it (connection token and, if identified, key) and its payload. */
@@ -305,7 +311,7 @@ class ProxyConnection(
         val inc = Incoming(
             from, o["from_publickey"]?.jsonPrimitive?.content, payload,
             queued = o["queued"]?.jsonPrimitive?.content == "true",
-            queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull(),
+            queuedAt = queuedAtOf(o),
             ack = ack,
         )
         listeners.forEach { runCatching { it(inc) } }
@@ -333,7 +339,7 @@ class ProxyConnection(
             cdnKeepReceived(null, body, fromPubkey)
             incomingPackage(from, fromPubkey, body,
                 queued = o["queued"]?.jsonPrimitive?.content == "true",
-                queuedAt = o["queued_at"]?.jsonPrimitive?.content?.toLongOrNull())?.copy(ack = ack)
+                queuedAt = queuedAtOf(o))?.copy(ack = ack)
         } catch (e: BinPack.BadPack) {
             emit(Event.Undecodable(e.code, e.message ?: "")); null
         } ?: return
@@ -993,8 +999,11 @@ class ProxyConnection(
         fun sendByPubkey(to: String, payload: JsonObject, quiet: Boolean = false, toApp: String? = null, ephemeral: Boolean = false) =
         sendByPubkey(to, BinPack.pack(payload), quiet, toApp, ephemeral)
 
-    /** The same with a package already made (a binary sealed envelope). */
-    fun sendByPubkey(to: String, body: ByteArray, quiet: Boolean = false, toApp: String? = null, ephemeral: Boolean = false) {
+    /**
+     * The same with a package already made (a binary sealed envelope). [ring]: the sealed subject the
+     * proxy copies into the ring ([RingMark.seal]); one older than 1.18.0 ignores it.
+     */
+    fun sendByPubkey(to: String, body: ByteArray, quiet: Boolean = false, toApp: String? = null, ephemeral: Boolean = false, ring: JsonObject? = null) {
         sendBinary(buildJsonObject {
             put("to_publickey", buildJsonArray { add(JsonPrimitive(to)) })
             if (quiet) put("quiet", true)
@@ -1002,6 +1011,7 @@ class ProxyConnection(
             if (ephemeral) put("ephemeral", true)
             // WHICH app of theirs it is for: the proxy rings and hands it only to that app.
             if (toApp != null) put("app", toApp)
+            if (ring != null && !quiet && !ephemeral) put("ring", ring)
         }, body)
     }
 
